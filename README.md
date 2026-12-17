@@ -27,7 +27,7 @@ Edit Mode lets you highlight existing text and transform it with a spoken instru
 
 The app connects only to `api.openai.com`. It validates the key via `/v1/models` and sends audio to `/v1/audio/transcriptions` using `gpt-transcribe`. Cleanup, translation and Edit Mode use Chat Completions with `gpt-5.4-mini` and `gpt-5.4-nano` as a fallback. These requests include the transcript, applicable prompt and vocabulary, and the selected text for Edit Mode. The app collects no screenshots or window context and sends no analytics. It does not check for updates.
 
-The macOS Keychain stores the API key. On upgrade, the app only activates credentials paired with the official OpenAI endpoint. Other file-based keys move to inactive Keychain items for recovery. Migration verifies each write before removing old file credentials. If migration fails, the original file can still contain keys. Check Keychain access and reopen the app.
+The macOS Keychain stores the API key. On upgrade, the app only activates a key already shared by transcription and cleanup at the official OpenAI endpoint. Other file-based keys move to inactive Keychain items for recovery. For a split setup, enter an OpenAI key again to use it for both operations. Migration verifies each write before removing old file credentials. If migration fails, the original file can still contain keys. Check Keychain access and reopen the app.
 
 Run Log keeps up to 20 runs locally, including audio, transcripts, prompts and text used for Edit Mode. Clear the log to delete these entries. Opening an older history removes captured context, screenshots and associated assembled prompts. Existing manual exports are unaffected.
 

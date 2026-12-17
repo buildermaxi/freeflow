@@ -41,14 +41,12 @@ enum KeychainStorage {
         let override = field("transcription_api_key")
         let base = field("api_base_url")
         let transcriptionURL = field("transcription_api_url")
-        var active = existing
-        if active == nil {
-            if !override.isEmpty, isOpenAI(transcriptionURL.isEmpty ? base : transcriptionURL) {
-                active = override
-            } else if !primary.isEmpty, isOpenAI(base) {
-                active = primary
-            }
-        }
+        // A split setup may have used OpenAI for only one operation. Never
+        // expand the scope of either credential without going through setup.
+        let sharedOpenAIKey = !primary.isEmpty && isOpenAI(base)
+            && (transcriptionURL.isEmpty || isOpenAI(transcriptionURL))
+            && (override.isEmpty || override == primary)
+        let active = existing ?? (sharedOpenAIKey ? primary : nil)
 
         func store(_ name: String, _ key: String) throws {
             try write(name, key)

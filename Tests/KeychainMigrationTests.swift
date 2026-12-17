@@ -23,11 +23,19 @@ enum KeychainMigrationTests {
             "groq_api_key": "other", "transcription_api_url": openAI + "/",
             "transcription_api_key": "synthetic-transcription", "unrelated": "keep"
         ]
-        TestSupport.expectEqual(migrate(split), "synthetic-transcription")
+        TestSupport.expectEqual(migrate(split), nil)
+        TestSupport.expectEqual(items["legacy_transcription"], "synthetic-transcription")
         let remainder = try! JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
         TestSupport.expectEqual(remainder, ["unrelated": "keep"])
         let single = ["groq_api_key": "synthetic-openai", "api_base_url": openAI]
-        TestSupport.expectEqual(migrate(single), "synthetic-transcription")
+        var mixed = single
+        mixed["transcription_api_url"] = "https://other.invalid/v1"
+        TestSupport.expectEqual(migrate(mixed), nil)
+        mixed["transcription_api_url"] = openAI
+        mixed["transcription_api_key"] = "separate"
+        TestSupport.expectEqual(migrate(mixed), nil)
+        items["openai_api_key"] = "existing"
+        TestSupport.expectEqual(migrate(single), "existing")
         items = [:]
         TestSupport.expectEqual(migrate(single), "synthetic-openai")
 

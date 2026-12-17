@@ -246,7 +246,7 @@ struct SetupView: View {
                     .font(.title)
                     .fontWeight(.bold)
 
-                Text("FreeFlow sends your recordings to OpenAI for transcription with gpt-transcribe. Your API key is stored in the macOS Keychain. OpenAI usage is billed separately.")
+                Text("OpenAI transcribes audio with gpt-transcribe. Cleanup sends text and vocabulary to OpenAI. Edit Mode also sends the selection. One key is stored in Keychain. API usage is billed separately.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
