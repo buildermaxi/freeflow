@@ -4,6 +4,7 @@ import CoreData
 final class PipelineHistoryStore {
     private let container: NSPersistentContainer
     private let isStoreLoaded: Bool
+    private(set) var legacyCleanupFailed = false
 
     init(inMemory: Bool = false) {
         let model = Self.makeModel()
@@ -75,9 +76,8 @@ final class PipelineHistoryStore {
     private func removeLegacyContext() {
         container.viewContext.performAndWait {
             let request = pipelineHistoryRequest()
-            request.predicate = NSPredicate(format: "contextScreenshotDataURL != nil OR contextSummary != '' OR contextScreenshotStatus != '' OR contextPrompt != nil OR capturedSelection != nil OR contextAppName != nil OR contextBundleIdentifier != nil OR contextWindowTitle != nil OR contextSystemPrompt != nil")
             do {
-                for entry in try container.viewContext.fetch(request) {
+                for entry in try container.viewContext.fetch(request) where entry.hasLegacyContext {
                     entry.contextSummary = ""
                     entry.contextScreenshotStatus = ""
                     entry.contextScreenshotDataURL = nil
@@ -92,6 +92,7 @@ final class PipelineHistoryStore {
                 }
                 try saveContext()
             } catch {
+                legacyCleanupFailed = true
                 container.viewContext.rollback()
             }
         }
@@ -316,7 +317,8 @@ final class PipelineHistoryStore {
             timestamp: entity.timestamp ?? Date(),
             rawTranscript: entity.rawTranscript ?? "",
             postProcessedTranscript: entity.postProcessedTranscript ?? "",
-            postProcessingPrompt: entity.postProcessingPrompt,
+            // Never expose legacy assembled prompts, even if cleanup rolled back.
+            postProcessingPrompt: entity.hasLegacyContext ? nil : entity.postProcessingPrompt,
             systemPrompt: entity.systemPrompt,
             postProcessingStatus: entity.postProcessingStatus ?? "",
             debugStatus: entity.debugStatus ?? "",
@@ -377,6 +379,13 @@ final class PipelineHistoryStore {
 
 @objc(PipelineHistoryEntry)
 final class PipelineHistoryEntry: NSManagedObject {
+    var hasLegacyContext: Bool {
+        contextScreenshotDataURL != nil || !(contextScreenshotStatus ?? "").isEmpty
+            || !(contextSummary ?? "").isEmpty || contextPrompt != nil || contextSystemPrompt != nil
+            || capturedSelection != nil || contextAppName != nil || contextBundleIdentifier != nil
+            || contextWindowTitle != nil
+    }
+
     @NSManaged var id: UUID
     @NSManaged var intent: String?
     @NSManaged var selectedText: String?

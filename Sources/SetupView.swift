@@ -276,7 +276,12 @@ struct SetupView: View {
                             .font(.system(.body, design: .monospaced))
                             .disabled(isValidatingKey)
 
-                        if let error = keyValidationError ?? appState.credentialError {
+                        if let warning = appState.credentialWarning {
+                            Label(warning, systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        if let error = keyValidationError {
                             Label(error, systemImage: "xmark.circle.fill")
                                 .foregroundStyle(.red)
                                 .font(.caption)

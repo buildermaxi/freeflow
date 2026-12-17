@@ -270,7 +270,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     var apiKey: String { committedAPIConfiguration.apiKey }
-    @Published private(set) var credentialError: String?
+    private(set) var credentialWarning: String?
 
     // Publish only after the complete configuration transaction has persisted.
     @Published private(set) var committedAPIConfiguration: ValidatedAPIConfiguration
@@ -549,7 +549,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let apiKey: String
         var loadError: String?
         do {
-            apiKey = try KeychainStorage.load() ?? ""
+            let credentials = try KeychainStorage.load()
+            apiKey = credentials.key ?? ""
+            if credentials.unreadableFile {
+                loadError = "The old .settings file is unreadable and may still contain credentials. New keys are saved in Keychain."
+            }
         } catch {
             apiKey = ""
             loadError = "Could not access Keychain or migrate legacy credentials. Check Keychain access and restart FreeFlow."
@@ -641,7 +645,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let selectedMicrophoneID = UserDefaults.standard.string(forKey: selectedMicrophoneStorageKey) ?? "default"
 
         self.hasCompletedSetup = hasCompletedSetup && !apiKey.isEmpty
-        self.credentialError = loadError
+        self.credentialWarning = loadError
         self.committedAPIConfiguration = ValidatedAPIConfiguration(apiKey: apiKey)
         self.holdShortcut = shortcuts.hold
         self.toggleShortcut = shortcuts.toggle
@@ -676,6 +680,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
         self.selectedMicrophoneID = selectedMicrophoneID
         self.precomputeMacros()
+        if pipelineHistoryStore.legacyCleanupFailed {
+            errorMessage = "Could not remove old screen data from history. Check available disk space and restart FreeFlow."
+        }
 
         refreshAvailableMicrophones()
         installAudioDeviceObservers()
@@ -725,7 +732,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func updateAPIConfiguration(_ configuration: ValidatedAPIConfiguration) throws {
         try KeychainStorage.save(configuration.apiKey)
         committedAPIConfiguration = configuration
-        credentialError = nil
     }
 
     private struct StoredShortcutConfiguration {

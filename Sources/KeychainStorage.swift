@@ -10,26 +10,35 @@ enum KeychainStorage {
             .appendingPathComponent(".settings")
     }
 
-    static func load() throws -> String? {
+    static func load() throws -> LoadResult {
         try migrate(from: legacyFile, read: read, write: write)
     }
 
     static func save(_ value: String) throws {
-        // Retry any incomplete migration before claiming a successful save.
-        _ = try load()
         try write(account, value)
     }
 
-    // Only activate a credential explicitly paired with the official endpoint.
-    // Preserve other credentials in inactive Keychain items for recovery.
+    struct LoadResult {
+        let key: String?
+        var unreadableFile = false
+    }
+
     static func migrate(
         from file: URL,
         read: (String) throws -> String?,
         write: (String, String) throws -> Void
-    ) throws -> String? {
+    ) throws -> LoadResult {
         let existing = try read(account)
-        guard FileManager.default.fileExists(atPath: file.path) else { return existing }
-        var settings = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        let original: [String: String]
+        do {
+            original = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            return LoadResult(key: existing)
+        } catch {
+            // A damaged legacy file is never authoritative over Keychain.
+            return LoadResult(key: existing, unreadableFile: true)
+        }
+        var settings = original
         func field(_ key: String) -> String {
             settings[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
@@ -61,11 +70,11 @@ enum KeychainStorage {
         }
         if settings.isEmpty {
             try FileManager.default.removeItem(at: file)
-        } else if !primary.isEmpty || !override.isEmpty {
+        } else if settings != original {
             try JSONEncoder().encode(settings).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
-        return active
+        return LoadResult(key: active)
     }
 
     private enum StorageError: Error {

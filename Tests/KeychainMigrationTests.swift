@@ -7,7 +7,7 @@ enum KeychainMigrationTests {
         var items: [String: String] = [:]
         func migrate(_ settings: [String: String]) -> String? {
             try! JSONEncoder().encode(settings).write(to: file)
-            return try! KeychainStorage.migrate(from: file, read: { items[$0] }, write: { items[$0] = $1 })
+            return try! KeychainStorage.migrate(from: file, read: { items[$0] }, write: { items[$0] = $1 }).key
         }
 
         let primary = ["groq_api_key": "synthetic-primary"]
@@ -38,6 +38,13 @@ enum KeychainMigrationTests {
         TestSupport.expectEqual(migrate(single), "existing")
         items = [:]
         TestSupport.expectEqual(migrate(single), "synthetic-openai")
+
+        let truncated = Data("{".utf8)
+        try! truncated.write(to: file)
+        let recovered = try? KeychainStorage.migrate(from: file, read: { items[$0] }, write: { items[$0] = $1 })
+        TestSupport.expectEqual(recovered?.key, "synthetic-openai")
+        TestSupport.expectEqual(recovered?.unreadableFile, true)
+        TestSupport.expectEqual(try? Data(contentsOf: file), truncated)
 
         let original = try! JSONEncoder().encode(single)
         try! original.write(to: file)
