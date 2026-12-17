@@ -1,9 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
-import os.log
-
-private let recordingLog = OSLog(subsystem: "com.zachlatta.freeflow", category: "Recording")
+import os
 
 struct AudioDevice: Identifiable {
     let id: String
@@ -75,7 +73,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private var audioDataOutput: AVCaptureAudioDataOutput?
     private var sessionObservers: [NSObjectProtocol] = []
     private var tempFileURL: URL?
-    private var recordingStartTime: CFAbsoluteTime = 0
     private let _bufferCount = OSAllocatedUnfairLock(initialState: 0)
     private let fileWriteErrorLock = OSAllocatedUnfairLock(initialState: ())
     private var watchdogTimer: DispatchSourceTimer?
@@ -84,7 +81,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private var activeAudioFile: AVAudioFile?
     private var activeAudioFormat: AVAudioFormat?
     private var recordedFrameCount: AVAudioFramePosition = 0
-    private var loggedCaptureFormat = false
     private var fileWriteError: Error?
     private var isSessionInterrupted = false
 
@@ -96,14 +92,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     /// Delivered on the main queue only while the capture generation is current.
     var onRecordingReady: ((ContinuousClock.Instant) -> Void)?
     var onRecordingFailure: ((Error) -> Void)?
-    /// Fires on the sample-buffer queue with a 24 kHz mono PCM16 chunk for
-    /// each incoming audio buffer (matching OpenAI Realtime's default PCM
-    /// input rate). Set before ``startRecording`` to stream audio out-of-band
-    /// to a realtime transcription socket. The recorder writes a normalized
-    /// 16 kHz mono PCM16 WAV file independently for upload-based transcription.
-    var onPCM16Samples: ((Data) -> Void)?
     private let recordingConverterLock = OSAllocatedUnfairLock<AVAudioConverter?>(initialState: nil)
-    private let pcm16ConverterLock = OSAllocatedUnfairLock<AVAudioConverter?>(initialState: nil)
     private let recordingTargetFormat: AVAudioFormat = {
         AVAudioFormat(
             commonFormat: .pcmFormatInt16,
@@ -112,18 +101,9 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             interleaved: true
         )!
     }()
-    private let pcm16TargetFormat: AVAudioFormat = {
-        AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: 24_000,
-            channels: 1,
-            interleaved: true
-        )!
-    }()
     private let captureTiming = OSAllocatedUnfairLock(initialState: RecordingCaptureTiming())
     private var failureReported = false
     private static let watchdogTimeout: TimeInterval = 2.0
-    private static let sampleRateLogLimit = 40
 
     override init() {
         super.init()
@@ -152,19 +132,16 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     }
 
     private func preferredCaptureDevice(
-        for requestedDeviceUID: String?,
-        reason: String
+        for requestedDeviceUID: String?
     ) throws -> AVCaptureDevice {
         guard let requestedDeviceUID, !requestedDeviceUID.isEmpty, requestedDeviceUID != "default" else {
             guard let device = Self.defaultCaptureDevice() else {
                 throw AudioRecorderError.missingInputDevice
             }
-            os_log(.info, log: recordingLog, "%{public}@ — using system default device: %{public}@", reason, device.localizedName)
             return device
         }
 
         if let device = Self.captureDevice(forUID: requestedDeviceUID) {
-            os_log(.info, log: recordingLog, "%{public}@ — keeping selected device: %{public}@ [uid=%{public}@]", reason, device.localizedName, device.uniqueID)
             return device
         }
 
@@ -172,15 +149,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             throw AudioRecorderError.missingInputDevice
         }
 
-        os_log(
-            .info,
-            log: recordingLog,
-            "%{public}@ — selected device unavailable [uid=%{public}@], falling back to system default: %{public}@ [uid=%{public}@]",
-            reason,
-            requestedDeviceUID,
-            fallbackDevice.localizedName,
-            fallbackDevice.uniqueID
-        )
         return fallbackDevice
     }
 
@@ -274,16 +242,12 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             guard let self else { return }
             guard self._recording.withLock({ $0 }) else { return }
             guard !self.isSessionInterrupted else {
-                os_log(.info, log: recordingLog, "watchdog suspended while capture session is interrupted")
                 return
             }
 
             let count = self._bufferCount.withLock { $0 }
             if count == baselineCount {
-                os_log(.error, log: recordingLog, "watchdog: no new buffers after %.1fs — giving up", Self.watchdogTimeout)
                 self.reportRecordingFailure(AudioRecorderError.noAudioBuffersReceived)
-            } else {
-                os_log(.info, log: recordingLog, "watchdog: %d new buffers after %.1fs — healthy", count - baselineCount, Self.watchdogTimeout)
             }
         }
         timer.resume()
@@ -328,7 +292,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             guard self._recording.withLock({ $0 }) else { return }
             self.isSessionInterrupted = true
             self.cancelWatchdog()
-            os_log(.info, log: recordingLog, "capture session interrupted — waiting for recovery")
         }
     }
 
@@ -337,7 +300,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         sessionQueue.async {
             guard self._recording.withLock({ $0 }) else { return }
             self.isSessionInterrupted = false
-            os_log(.info, log: recordingLog, "capture session interruption ended — restarting watchdog")
             self.startBufferWatchdog()
         }
     }
@@ -367,23 +329,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         let inputBuffer = try makePCMBuffer(from: sampleBuffer, format: sourceFormat, frameCount: frameCount)
 
         let targetFormat = recordingTargetFormat
-        if !loggedCaptureFormat {
-            loggedCaptureFormat = true
-            os_log(
-                .info,
-                log: recordingLog,
-                "capture audio format source=%{public}@ %.0fHz %u ch interleaved=%{public}@ target=%{public}@ %.0fHz %u ch interleaved=%{public}@ conversion=%{public}@",
-                String(describing: sourceFormat.commonFormat),
-                sourceFormat.sampleRate,
-                sourceFormat.channelCount,
-                String(sourceFormat.isInterleaved),
-                String(describing: targetFormat.commonFormat),
-                targetFormat.sampleRate,
-                targetFormat.channelCount,
-                String(targetFormat.isInterleaved),
-                String(sourceFormat != targetFormat)
-            )
-        }
         if activeAudioFile == nil {
             let settings = pcmFileSettings(for: targetFormat)
             let audioFile = try AVAudioFile(
@@ -394,7 +339,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             )
             activeAudioFile = audioFile
             activeAudioFormat = targetFormat
-            os_log(.info, log: recordingLog, "audio file writer created at %{public}@", outputURL.path)
         }
 
         guard let activeAudioFile else {
@@ -569,7 +513,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private func makeSession(deviceUID: String?, outputURL: URL) throws {
         teardownSessionLocked()
 
-        let device = try preferredCaptureDevice(for: deviceUID, reason: "initial start")
+        let device = try preferredCaptureDevice(for: deviceUID)
 
         let session = AVCaptureSession()
         let dataOutput = AVCaptureAudioDataOutput()
@@ -619,22 +563,17 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         activeAudioFile = nil
         activeAudioFormat = nil
         recordingConverterLock.withLock { $0 = nil }
-        pcm16ConverterLock.withLock { $0 = nil }
         recordedFrameCount = 0
-        loggedCaptureFormat = false
         fileWriteErrorLock.withLock { _ in
             fileWriteError = nil
         }
         installSessionObservers(for: session)
-
-        os_log(.info, log: recordingLog, "configured capture session with device %{public}@ [uid=%{public}@]", device.localizedName, device.uniqueID)
 
         session.startRunning()
         guard session.isRunning else {
             throw AudioRecorderError.failedToStartCaptureSession("Session failed to enter running state.")
         }
 
-        os_log(.info, log: recordingLog, "capture session running with device %{public}@ [uid=%{public}@]", device.localizedName, device.uniqueID)
         tempFileURL = outputURL
     }
 
@@ -645,13 +584,9 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
 
     func startRecording(deviceUID: String? = nil, timingGeneration: UInt64? = nil) throws {
         let timingGeneration = timingGeneration ?? prepareRecordingTiming()
-        let t0 = CFAbsoluteTimeGetCurrent()
-        recordingStartTime = t0
         _bufferCount.withLock { $0 = 0 }
         failureReported = false
         liveLevelNormalizerLock.withLock { $0.reset() }
-
-        os_log(.info, log: recordingLog, "startRecording() entered")
 
         let tempDir = FileManager.default.temporaryDirectory
         let outputURL = tempDir.appendingPathComponent(UUID().uuidString + ".wav")
@@ -678,14 +613,10 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             self.isRecording = true
             self.audioLevel = 0.0
         }
-        os_log(.info, log: recordingLog, "startRecording() complete: %.3fms total", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
     }
 
     func stopRecording(completion: @escaping (URL?) -> Void) {
         captureTiming.withLock { $0.invalidate() }
-        let count = _bufferCount.withLock { $0 }
-        let elapsed = (CFAbsoluteTimeGetCurrent() - recordingStartTime) * 1000
-        os_log(.info, log: recordingLog, "stopRecording() called: %.3fms after start, %d buffers received", elapsed, count)
 
         sessionQueue.async {
             self.cancelWatchdog()
@@ -813,54 +744,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         return Float(sqrt(sumOfSquares / Double(totalSamples)))
     }
 
-    private func emitPCM16IfNeeded(from sampleBuffer: CMSampleBuffer) {
-        guard let handler = onPCM16Samples else { return }
-        guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer) else {
-            return
-        }
-        guard let validatedSourceFormat = try? validatedPCMBufferFormat(
-            AVAudioFormat(cmAudioFormatDescription: formatDescription),
-            context: "realtime transcription sample buffer"
-        ) else {
-            return
-        }
-        let sourceFormat = validatedSourceFormat
-        let frameCount = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
-        guard frameCount > 0 else { return }
-
-        guard let inputBuffer = try? makePCMBuffer(
-            from: sampleBuffer,
-            format: sourceFormat,
-            frameCount: frameCount
-        ) else { return }
-
-        let converter = pcm16ConverterLock.withLock { existing -> AVAudioConverter? in
-            if let existing, existing.inputFormat == sourceFormat {
-                return existing
-            }
-            let new = AVAudioConverter(from: sourceFormat, to: pcm16TargetFormat)
-            existing = new
-            return new
-        }
-        guard let converter else { return }
-
-        guard let conversion = try? convertBuffer(
-            inputBuffer,
-            from: sourceFormat,
-            using: converter,
-            to: pcm16TargetFormat
-        ) else { return }
-        let outputBuffer = conversion.buffer
-
-        let outputFrames = Int(outputBuffer.frameLength)
-        guard outputFrames > 0, let int16Ptr = outputBuffer.int16ChannelData?[0] else {
-            return
-        }
-        let byteCount = outputFrames * MemoryLayout<Int16>.size
-        let data = Data(bytes: int16Ptr, count: byteCount)
-        handler(data)
-    }
-
     func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
@@ -874,27 +757,15 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             fileWriteErrorLock.withLock { _ in
                 fileWriteError = error
             }
-            os_log(.error, log: recordingLog, "audio file write failed: %{public}@", error.localizedDescription)
             reportRecordingFailure(error)
             return
         }
 
-        emitPCM16IfNeeded(from: sampleBuffer)
-
-        let count = _bufferCount.withLock { value -> Int in
-            value += 1
-            return value
-        }
+        _bufferCount.withLock { $0 += 1 }
 
         let rms = updateAudioLevel(from: sampleBuffer)
-        if count <= Self.sampleRateLogLimit {
-            let elapsed = (CFAbsoluteTimeGetCurrent() - recordingStartTime) * 1000
-            os_log(.info, log: recordingLog, "buffer #%d at %.3fms, rms=%.6f", count, elapsed, rms)
-        }
 
         if let readyEvent = captureTiming.withLock({ $0.recordingStartIfReady(rms: rms) }) {
-            let elapsed = (CFAbsoluteTimeGetCurrent() - recordingStartTime) * 1000
-            os_log(.info, log: recordingLog, "FIRST non-silent buffer at %.3fms — recording ready", elapsed)
             DispatchQueue.main.async {
                 guard self.captureTiming.withLock({ $0.isCurrent(readyEvent) }) else { return }
                 self.onRecordingReady?(readyEvent.instant)

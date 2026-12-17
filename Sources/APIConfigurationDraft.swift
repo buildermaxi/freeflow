@@ -1,12 +1,12 @@
 import Foundation
 
-/// A form's raw edits and the last complete saved configuration it observed.
-/// Endpoint/credential pairs reconcile together; a dirty half protects both.
+struct ValidatedAPIConfiguration: Equatable, Sendable {
+    let apiKey: String
+}
+
+/// Keep unsaved edits separate from the key committed by another window.
 struct APIConfigurationDraft {
     var apiKey = ""
-    var baseURL = ""
-    var transcriptionAPIURL = ""
-    var transcriptionAPIKey = ""
 
     private var baseline: ValidatedAPIConfiguration?
     private var presentation = UUID()
@@ -18,12 +18,7 @@ struct APIConfigurationDraft {
     }
 
     var configuration: ValidatedAPIConfiguration {
-        ValidatedAPIConfiguration(
-            apiKey: apiKey,
-            baseURL: baseURL,
-            transcriptionAPIURL: transcriptionAPIURL,
-            transcriptionAPIKey: transcriptionAPIKey
-        )
+        ValidatedAPIConfiguration(apiKey: apiKey)
     }
 
     var submission: Submission {
@@ -49,13 +44,8 @@ struct APIConfigurationDraft {
     }
 
     mutating func reconcile(_ saved: ValidatedAPIConfiguration) {
-        if baseline == nil || (apiKey == baseline?.apiKey && baseURL == baseline?.baseURL) {
+        if baseline == nil || apiKey == baseline?.apiKey {
             apiKey = saved.apiKey
-            baseURL = saved.baseURL
-        }
-        if baseline == nil || (transcriptionAPIURL == baseline?.transcriptionAPIURL && transcriptionAPIKey == baseline?.transcriptionAPIKey) {
-            transcriptionAPIURL = saved.transcriptionAPIURL
-            transcriptionAPIKey = saved.transcriptionAPIKey
         }
         baseline = saved
     }
@@ -66,9 +56,6 @@ struct APIConfigurationDraft {
     mutating func accept(_ saved: ValidatedAPIConfiguration, for submission: Submission) -> Bool {
         guard matches(submission) else { return false }
         apiKey = saved.apiKey
-        baseURL = saved.baseURL
-        transcriptionAPIURL = saved.transcriptionAPIURL
-        transcriptionAPIKey = saved.transcriptionAPIKey
         baseline = saved
         return true
     }

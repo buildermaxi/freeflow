@@ -9,8 +9,7 @@ enum PostProcessingServiceTests {
         testCustomPromptKeepsDirective()
         testFallbackModelReceivesSameDirective()
         testEnglishRequestIsUnchanged()
-        testEmptyLatestContextStillProcessesCleanupAndCommand()
-        testFallbackRefreshesContextForCleanupAndCommand()
+        testCleanupAndCommandOmitWindowContext()
         testEmptySentinelForSubstantiveSpeechFallsBack()
         testEmptySentinelFromBothModelsKeepsRawTranscript()
         testEmptySentinelForShortSpeechIsTrusted()
@@ -23,22 +22,18 @@ enum PostProcessingServiceTests {
         TestSupport.expectEqual(ordinary.cleanupOutcome.statusMessage(isRetry: false), "Post-processing succeeded")
         TestSupport.expectEqual(ordinary.cleanupOutcome.statusMessage(isRetry: true), "Post-processing succeeded (retried)")
 
-        let syntheticContext = "Synthetic terminal context describes an invented build failure with twelve distinct diagnostic details today."
-        for role in ["system", "user", "context", "partial"] {
+        for role in ["system", "user", "partial"] {
             let recorder = RequestRecorder()
             let service = PostProcessingService(
-                apiKey: "synthetic-key", baseURL: "https://example.invalid/v1",
-                preferredModel: "synthetic-echo", preferredFallbackModel: "synthetic-fallback",
+                apiKey: "synthetic-key",
                 instructionExecutionGuardEnabled: role == "system",
                 transport: { request in
                     recorder.record(request.httpBody)
                     let json = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
                     let messages = json["messages"] as! [[String: String]]
                     let echo: String
-                    if role == "context" {
-                        echo = syntheticContext
-                    } else if role == "partial" {
-                        echo = "Please check the build. " + syntheticContext
+                    if role == "partial" {
+                        echo = "Please check the build. " + String(messages[0]["content"]!.prefix(200))
                     } else {
                         echo = messages.first { $0["role"] == role }!["content"]!
                     }
@@ -48,17 +43,11 @@ enum PostProcessingServiceTests {
                     return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
                 }
             )
-            let context = AppContext(
-                appName: nil, bundleIdentifier: nil, windowTitle: nil, selectedText: nil,
-                currentActivity: syntheticContext,
-                contextSystemPrompt: nil, contextPrompt: nil, screenshotDataURL: nil,
-                screenshotMimeType: nil, screenshotError: nil
-            )
             let done = DispatchSemaphore(value: 0)
             Task {
                 do {
                     let result = try await service.postProcess(
-                        transcript: "  please check the build  ", context: context,
+                        transcript: "  please check the build  ",
                         customVocabulary: "", outputLanguage: role == "system" ? "" : "German"
                     )
                     TestSupport.expectEqual(result.transcript, "please check the build")
@@ -137,9 +126,9 @@ enum PostProcessingServiceTests {
     private static func testFallbackModelReceivesSameDirective() {
         // The primary returns empty content, which retries once on the fallback model.
         let requests = cleanupRequests(dictationLanguage: "Russian") { model in
-            model == "synthetic-primary" ? "" : "Synthetic cleaned text."
+            model == "gpt-5.4-mini" ? "" : "Synthetic cleaned text."
         }
-        TestSupport.expectEqual(requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
+        TestSupport.expectEqual(requests.map(\.model), ["gpt-5.4-mini", "gpt-5.4-nano"])
         for request in requests {
             TestSupport.expect(request.systemPrompt.contains(directive), "\(request.model) must get the directive")
         }
@@ -151,61 +140,25 @@ enum PostProcessingServiceTests {
         TestSupport.expectEqual(requests.map(\.systemPrompt), [PostProcessingService.defaultSystemPrompt])
     }
 
-    private static func testEmptyLatestContextStillProcessesCleanupAndCommand() {
-        let cleanup = runCleanup(
-            contextSummaryProvider: { "" },
+    private static func testCleanupAndCommandOmitWindowContext() {
+        let cleanup = runCleanup(transcript: "synthetic transcript",
             reply: { _ in "Synthetic cleaned text." }
         )
         TestSupport.expectEqual(cleanup.result?.transcript, "Synthetic cleaned text.")
         TestSupport.expectEqual(cleanup.requests.count, 1)
         TestSupport.expect(
-            cleanup.requests.first?.userPrompt.contains("Stale snapshot") == false,
-            "Cleanup must omit invalidated context"
+            cleanup.requests.first?.userPrompt.contains("CONTEXT") == false,
+            "Cleanup must omit window context"
         )
 
         let command = runCommand(
-            contextSummaryProvider: { "" },
             reply: { _ in "Synthetic transformed text." }
         )
         TestSupport.expectEqual(command.result?.transcript, "Synthetic transformed text.")
         TestSupport.expectEqual(command.requests.count, 1)
         TestSupport.expect(
-            command.requests.first?.userPrompt.contains("Stale snapshot") == false,
-            "Edit Mode must omit invalidated context"
-        )
-    }
-
-    private static func testFallbackRefreshesContextForCleanupAndCommand() {
-        let cleanupSummaries = SummarySequence(["Stale summary", ""])
-        let cleanup = runCleanup(
-            contextSummaryProvider: { await cleanupSummaries.next() },
-            reply: { model in model == "synthetic-primary" ? "" : "Synthetic cleaned text." }
-        )
-        TestSupport.expectEqual(cleanup.result?.transcript, "Synthetic cleaned text.")
-        TestSupport.expectEqual(cleanup.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
-        TestSupport.expect(
-            cleanup.requests.first?.userPrompt.contains("Stale summary") == true,
-            "Primary cleanup request should use its current summary"
-        )
-        TestSupport.expect(
-            cleanup.requests.last?.userPrompt.contains("Stale summary") == false,
-            "Fallback cleanup request must omit invalidated context"
-        )
-
-        let commandSummaries = SummarySequence(["Stale summary", ""])
-        let command = runCommand(
-            contextSummaryProvider: { await commandSummaries.next() },
-            reply: { model in model == "synthetic-primary" ? "" : "Synthetic transformed text." }
-        )
-        TestSupport.expectEqual(command.result?.transcript, "Synthetic transformed text.")
-        TestSupport.expectEqual(command.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
-        TestSupport.expect(
-            command.requests.first?.userPrompt.contains("Stale summary") == true,
-            "Primary Edit Mode request should use its current summary"
-        )
-        TestSupport.expect(
-            command.requests.last?.userPrompt.contains("Stale summary") == false,
-            "Fallback Edit Mode request must omit invalidated context"
+            command.requests.first?.userPrompt.contains("CONTEXT") == false,
+            "Edit Mode must omit window context"
         )
     }
 
@@ -215,23 +168,23 @@ enum PostProcessingServiceTests {
 
     private static func testEmptySentinelForSubstantiveSpeechFallsBack() {
         let run = runCleanup(transcript: substantiveTranscript) { model in
-            model == "synthetic-primary" ? "EMPTY" : "Synthetic cleaned text."
+            model == "gpt-5.4-mini" ? "EMPTY" : "Synthetic cleaned text."
         }
         TestSupport.expectEqual(run.result?.transcript, "Synthetic cleaned text.")
-        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
+        TestSupport.expectEqual(run.requests.map(\.model), ["gpt-5.4-mini", "gpt-5.4-nano"])
     }
 
     private static func testEmptySentinelFromBothModelsKeepsRawTranscript() {
         // A thrown error makes the caller insert the raw transcript.
         let run = runCleanup(transcript: substantiveTranscript) { _ in "EMPTY" }
         TestSupport.expect(run.result == nil, "Cleanup must fail instead of returning an empty transcript")
-        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary", "synthetic-fallback"])
+        TestSupport.expectEqual(run.requests.map(\.model), ["gpt-5.4-mini", "gpt-5.4-nano"])
     }
 
     private static func testEmptySentinelForShortSpeechIsTrusted() {
         let run = runCleanup(transcript: "Um, uh.") { _ in "EMPTY" }
         TestSupport.expectEqual(run.result?.transcript, "")
-        TestSupport.expectEqual(run.requests.map(\.model), ["synthetic-primary"])
+        TestSupport.expectEqual(run.requests.map(\.model), ["gpt-5.4-mini"])
     }
 
     // MARK: - Request capture
@@ -245,18 +198,6 @@ enum PostProcessingServiceTests {
     private struct ProcessingRun {
         let result: PostProcessingResult?
         let requests: [CapturedRequest]
-    }
-
-    private actor SummarySequence {
-        private var summaries: [String]
-
-        init(_ summaries: [String]) {
-            self.summaries = summaries
-        }
-
-        func next() -> String {
-            summaries.isEmpty ? "" : summaries.removeFirst()
-        }
     }
 
     private final class RequestRecorder: @unchecked Sendable {
@@ -312,29 +253,11 @@ enum PostProcessingServiceTests {
         _ = runService {
             try await service.postProcess(
                 transcript: "synthetic transcript",
-                context: makeContext(),
                 customVocabulary: "",
                 dictationLanguage: dictationLanguage
             )
         }
         return recorder.captured
-    }
-
-    private static func runCleanup(
-        contextSummaryProvider: @escaping @Sendable () async -> String,
-        reply: @escaping @Sendable (String) -> String
-    ) -> ProcessingRun {
-        let recorder = RequestRecorder()
-        let service = makeService(recorder: recorder, reply: reply)
-        let result = runService {
-            try await service.postProcess(
-                transcript: "synthetic transcript",
-                context: makeContext(summary: "Stale snapshot"),
-                customVocabulary: "",
-                contextSummaryProvider: contextSummaryProvider
-            )
-        }
-        return ProcessingRun(result: result, requests: recorder.captured)
     }
 
     private static func runCleanup(
@@ -346,7 +269,6 @@ enum PostProcessingServiceTests {
         let result = runService {
             try await service.postProcess(
                 transcript: transcript,
-                context: makeContext(),
                 customVocabulary: ""
             )
         }
@@ -354,7 +276,6 @@ enum PostProcessingServiceTests {
     }
 
     private static func runCommand(
-        contextSummaryProvider: @escaping @Sendable () async -> String,
         reply: @escaping @Sendable (String) -> String
     ) -> ProcessingRun {
         let recorder = RequestRecorder()
@@ -363,9 +284,7 @@ enum PostProcessingServiceTests {
             try await service.commandTransform(
                 selectedText: "Synthetic selected text.",
                 voiceCommand: "Shorten this.",
-                context: makeContext(summary: "Stale snapshot"),
-                customVocabulary: "",
-                contextSummaryProvider: contextSummaryProvider
+                customVocabulary: ""
             )
         }
         return ProcessingRun(result: result, requests: recorder.captured)
@@ -377,12 +296,11 @@ enum PostProcessingServiceTests {
     ) -> PostProcessingService {
         PostProcessingService(
             apiKey: "synthetic-key",
-            baseURL: "https://example.invalid/v1",
-            preferredModel: "synthetic-primary",
-            preferredFallbackModel: "synthetic-fallback",
             transport: { request in
+                TestSupport.expectEqual(request.url?.absoluteString, "https://api.openai.com/v1/chat/completions")
                 recorder.record(request.httpBody)
                 let json = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
+                TestSupport.expectEqual(json?["store"] as? Bool, false)
                 let model = json?["model"] as? String ?? ""
                 let body = try JSONSerialization.data(withJSONObject: [
                     "choices": [["message": ["content": reply(model)]]]
@@ -404,20 +322,5 @@ enum PostProcessingServiceTests {
         }
         done.wait()
         return result.result
-    }
-
-    private static func makeContext(summary: String = "") -> AppContext {
-        AppContext(
-            appName: nil,
-            bundleIdentifier: nil,
-            windowTitle: nil,
-            selectedText: nil,
-            currentActivity: summary,
-            contextSystemPrompt: nil,
-            contextPrompt: nil,
-            screenshotDataURL: nil,
-            screenshotMimeType: nil,
-            screenshotError: nil
-        )
     }
 }

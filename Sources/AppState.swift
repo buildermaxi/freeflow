@@ -4,10 +4,7 @@ import AppKit
 import AVFoundation
 import ServiceManagement
 import ApplicationServices
-import ScreenCaptureKit
 import Carbon
-import os.log
-private let recordingLog = OSLog(subsystem: "com.zachlatta.freeflow", category: "Recording")
 
 struct VoiceMacro: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
@@ -198,14 +195,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case muted(previouslyMuted: Bool)
     }
 
-    private let apiKeyStorageKey = AppSettingsStorage.legacyAccount
-    private let apiBaseURLStorageKey = "api_base_url"
-    private let transcriptionModelStorageKey = "transcription_model"
-    private let transcriptionAPIURLStorageKey = "transcription_api_url"
-    private let transcriptionAPIKeyStorageKey = "transcription_api_key"
-    private let postProcessingModelStorageKey = "post_processing_model"
-    private let postProcessingFallbackModelStorageKey = "post_processing_fallback_model"
-    private let contextModelStorageKey = "context_model"
     private let holdShortcutStorageKey = "hold_shortcut"
     private let toggleShortcutStorageKey = "toggle_shortcut"
     private let copyAgainShortcutStorageKey = "copy_again_shortcut"
@@ -216,12 +205,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let transcriptionLanguageStorageKey = "transcription_language"
     private let selectedMicrophoneStorageKey = "selected_microphone_id"
     private let customSystemPromptStorageKey = "custom_system_prompt"
-    private let customContextPromptStorageKey = "custom_context_prompt"
     private let instructionExecutionGuardEnabledStorageKey = "instruction_execution_guard_enabled"
     private let customSystemPromptLastModifiedStorageKey = "custom_system_prompt_last_modified"
-    private let customContextPromptLastModifiedStorageKey = "custom_context_prompt_last_modified"
-    private let contextCaptureEnabledStorageKey = "context_capture_enabled"
-    private let contextScreenshotMaxDimensionStorageKey = "context_screenshot_max_dimension"
     private let shortcutStartDelayStorageKey = "shortcut_start_delay"
     private let doubleTapToToggleStorageKey = "double_tap_to_toggle_enabled"
     private let preserveClipboardStorageKey = "preserve_clipboard"
@@ -235,16 +220,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let commandModeStyleStorageKey = "command_mode_style"
     private let commandModeManualModifierStorageKey = "command_mode_manual_modifier"
     private let outputLanguageStorageKey = "output_language"
-    private let realtimeStreamingEnabledStorageKey = "realtime_streaming_enabled"
-    private let realtimeStreamingModelStorageKey = "realtime_streaming_model"
     private let dictationAudioInterruptionEnabledStorageKey = "dictation_audio_interruption_enabled"
     private let pasteAfterShortcutReleaseDelay: TimeInterval = 0.03
     private let pressEnterAfterPasteDelay: TimeInterval = 0.08
     private let clipboardRestoreDelay: TimeInterval = 1.0
     let maxPipelineHistoryCount = 20
-    static let defaultContextScreenshotMaxDimension = Int(AppContextService.defaultScreenshotMaxDimension)
-    static let contextScreenshotDimensionOptions = [1024, 768, 640, 512]
-    static let defaultTranscriptionModel = "whisper-large-v3"
     static let transcriptionLanguageOptions: [(code: String, name: String)] = [
         ("", "Auto-detect"),
         ("en", "English"),
@@ -277,11 +257,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         ("hu", "Hungarian"),
         ("ca", "Catalan")
     ]
-    static let defaultPostProcessingModel = "openai/gpt-oss-20b"
-    static let defaultPostProcessingFallbackModel = "qwen/qwen3.8-27b"
-    static let defaultContextModel = "qwen/qwen3.8-27b"
-    private static let deprecatedDefaultPostProcessingFallbackModel = "meta-llama/llama-4-scout-17b-16e-instruct"
-    private static let deprecatedDefaultContextModel = "meta-llama/llama-4-scout-17b-16e-instruct"
     private static let trailingPressEnterCommandPattern = try! NSRegularExpression(
         pattern: #"(?i)(?:^|[ \t\r\n,;:\-]+)press[ \t\r\n]+enter[\s\p{P}]*$"#
     )
@@ -292,63 +267,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    @Published var apiKey: String {
-        didSet {
-            guard !isApplyingAPIConfiguration else { return }
-            persistAPIKey(apiKey)
-            rebuildContextService()
-        }
-    }
-
-    @Published var apiBaseURL: String {
-        didSet {
-            guard !isApplyingAPIConfiguration else { return }
-            persistAPIBaseURL(apiBaseURL)
-            rebuildContextService()
-        }
-    }
-
-    @Published var transcriptionAPIURL: String {
-        didSet {
-            guard !isApplyingAPIConfiguration else { return }
-            persistOptionalAPIValue(transcriptionAPIURL, account: transcriptionAPIURLStorageKey)
-        }
-    }
-
-    @Published var transcriptionAPIKey: String {
-        didSet {
-            guard !isApplyingAPIConfiguration else { return }
-            persistOptionalAPIValue(transcriptionAPIKey, account: transcriptionAPIKeyStorageKey)
-        }
-    }
+    var apiKey: String { committedAPIConfiguration.apiKey }
+    @Published private(set) var credentialWarning: String?
 
     // Publish only after the complete configuration transaction has persisted.
     @Published private(set) var committedAPIConfiguration: ValidatedAPIConfiguration
-
-    @Published var transcriptionModel: String {
-        didSet {
-            UserDefaults.standard.set(transcriptionModel, forKey: transcriptionModelStorageKey)
-        }
-    }
-
-    @Published var postProcessingModel: String {
-        didSet {
-            UserDefaults.standard.set(postProcessingModel, forKey: postProcessingModelStorageKey)
-        }
-    }
-
-    @Published var postProcessingFallbackModel: String {
-        didSet {
-            UserDefaults.standard.set(postProcessingFallbackModel, forKey: postProcessingFallbackModelStorageKey)
-        }
-    }
-
-    @Published var contextModel: String {
-        didSet {
-            UserDefaults.standard.set(contextModel, forKey: contextModelStorageKey)
-            rebuildContextService()
-        }
-    }
 
     @Published var holdShortcut: ShortcutBinding {
         didSet {
@@ -434,25 +357,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    @Published var customContextPrompt: String {
-        didSet {
-            UserDefaults.standard.set(customContextPrompt, forKey: customContextPromptStorageKey)
-            rebuildContextService()
-        }
-    }
-
-    @Published var contextCaptureEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(contextCaptureEnabled, forKey: contextCaptureEnabledStorageKey)
-            if !contextCaptureEnabled {
-                contextCaptureGeneration = UUID()
-                contextCaptureTask?.cancel()
-                contextCaptureTask = nil
-                capturedContext = nil
-            }
-        }
-    }
-
     @Published var instructionExecutionGuardEnabled: Bool {
         didSet {
             UserDefaults.standard.set(
@@ -462,33 +366,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    @Published var desktopScreenshotFallbackEnabled: Bool {
-        didSet {
-            DesktopScreenshotFallbackPreference.save(desktopScreenshotFallbackEnabled, to: .standard)
-            rebuildContextService()
-        }
-    }
-
-    @Published var contextScreenshotMaxDimension: Int {
-        didSet {
-            let normalizedDimension = Self.normalizedContextScreenshotMaxDimension(contextScreenshotMaxDimension)
-            if normalizedDimension != contextScreenshotMaxDimension {
-                contextScreenshotMaxDimension = normalizedDimension
-            }
-            UserDefaults.standard.set(contextScreenshotMaxDimension, forKey: contextScreenshotMaxDimensionStorageKey)
-            rebuildContextService()
-        }
-    }
-
     @Published var customSystemPromptLastModified: String {
         didSet {
             UserDefaults.standard.set(customSystemPromptLastModified, forKey: customSystemPromptLastModifiedStorageKey)
-        }
-    }
-
-    @Published var customContextPromptLastModified: String {
-        didSet {
-            UserDefaults.standard.set(customContextPromptLastModified, forKey: customContextPromptLastModifiedStorageKey)
         }
     }
 
@@ -507,24 +387,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var doubleTapToToggleEnabled: Bool {
         didSet {
             UserDefaults.standard.set(doubleTapToToggleEnabled, forKey: doubleTapToToggleStorageKey)
-        }
-    }
-
-    /// Stream audio to the transcription backend during recording via the
-    /// OpenAI Realtime WebSocket. Reduces wall-clock latency between "stop"
-    /// and text-ready because most of the transcription work happens while
-    /// the user is still speaking.
-    @Published var realtimeStreamingEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(realtimeStreamingEnabled, forKey: realtimeStreamingEnabledStorageKey)
-        }
-    }
-
-    /// Model ID the realtime WebSocket should transcribe with. Empty means
-    /// "use the server's default".
-    @Published var realtimeStreamingModel: String {
-        didSet {
-            UserDefaults.standard.set(realtimeStreamingModel, forKey: realtimeStreamingModelStorageKey)
         }
     }
 
@@ -624,20 +486,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var selectedSettingsTab: SettingsTab? = .general
     @Published var pipelineHistory: [PipelineHistoryItem] = []
     @Published var debugStatusMessage = "Idle"
-    @Published var debugShowsUpdateReminderAfterDictation = false
     @Published var lastRawTranscript = ""
     @Published var lastPostProcessedTranscript = ""
     @Published var lastPostProcessingPrompt = ""
-    @Published var lastContextSummary = ""
     @Published var lastPostProcessingStatus = ""
-    @Published var lastContextScreenshotDataURL: String? = nil
-    @Published var lastContextScreenshotStatus = "No screenshot"
-    @Published var lastContextAppName: String = ""
-    @Published var lastContextBundleIdentifier: String = ""
-    @Published var lastContextWindowTitle: String = ""
-    @Published var lastContextSelectedText: String = ""
-    @Published var lastContextLLMPrompt: String = ""
-    @Published var hasScreenRecordingPermission = false
     @Published var launchAtLogin: Bool {
         didSet { setLaunchAtLogin(launchAtLogin) }
     }
@@ -658,11 +510,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var recordingInitializationTimer: DispatchSourceTimer?
     private var transcriptionTask: Task<Void, Never>?
     private var transcribingAudioFileName: String?
-    private var contextService: AppContextService
-    private var contextCaptureGeneration = UUID()
-    private var contextCaptureTask: Task<AppContext?, Never>?
-    private var capturedContext: AppContext?
-    private var hasShownScreenshotPermissionAlert = false
+    private let selectionService = SelectionService()
     private var audioDeviceObservers: [NSObjectProtocol] = []
     private var needsMicrophoneRefreshAfterRecording = false
     private let pipelineHistoryStore = PipelineHistoryStore()
@@ -681,7 +529,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingManualCommandInvocation = false
     private var pendingShortcutStartTask: Task<Void, Never>?
     private var pendingShortcutStartMode: RecordingTriggerMode?
-    private var realtimeService: RealtimeTranscriptionService?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
     private var pendingOverlayDismissToken: UUID?
@@ -692,25 +539,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingMicrophonePermissionCleanupOrigin: ShortcutCleanupSessionOrigin?
     private var pendingMicrophonePermissionSelectionSnapshot: AppSelectionSnapshot?
     private var pendingMicrophonePermissionManualCommandRequested: Bool?
-    private var isApplyingAPIConfiguration = false
-    private let postTranscriptionUpdateReminderDuration: TimeInterval = 7
 
     init() {
         UserDefaults.standard.removeObject(forKey: "force_http2_transcription")
         let hasCompletedSetup = UserDefaults.standard.bool(forKey: "hasCompletedSetup")
-        let apiKey = Self.loadStoredAPIKey(account: apiKeyStorageKey)
-        let apiBaseURL = Self.loadStoredAPIBaseURL(account: "api_base_url")
-        for key in [contextModelStorageKey, postProcessingModelStorageKey, postProcessingFallbackModelStorageKey] {
-            ModelConfiguration.migrateGroqSelection(key: key, baseURL: apiBaseURL, defaults: .standard)
+        UserDefaults.standard.removeObject(forKey: "llm_temperature_capabilities_v1")
+        let apiKey: String
+        var loadError: String?
+        do {
+            let credentials = try KeychainStorage.load()
+            apiKey = credentials.key ?? ""
+            loadError = credentials.warning
+        } catch {
+            apiKey = ""
+            loadError = "Could not access Keychain or migrate legacy credentials. Check Keychain access and restart FreeFlow."
         }
-        let transcriptionModel = UserDefaults.standard.string(forKey: transcriptionModelStorageKey) ?? Self.defaultTranscriptionModel
-        let transcriptionAPIURL = Self.loadOptionalStoredAPIValue(account: transcriptionAPIURLStorageKey)
-        let transcriptionAPIKey = Self.loadStoredAPIKey(account: transcriptionAPIKeyStorageKey)
-        let postProcessingModel = UserDefaults.standard.string(forKey: postProcessingModelStorageKey) ?? Self.defaultPostProcessingModel
-        let postProcessingFallbackModel = Self.loadStoredPostProcessingFallbackModel(
-            key: postProcessingFallbackModelStorageKey
-        )
-        let contextModel = Self.loadStoredContextModel(key: contextModelStorageKey)
         let shortcuts = Self.loadShortcutConfiguration(
             holdKey: holdShortcutStorageKey,
             toggleKey: toggleShortcutStorageKey,
@@ -733,23 +576,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
             UserDefaults.standard.string(forKey: transcriptionLanguageStorageKey) ?? ""
         )
         let customSystemPrompt = UserDefaults.standard.string(forKey: customSystemPromptStorageKey) ?? ""
-        let customContextPrompt = UserDefaults.standard.string(forKey: customContextPromptStorageKey) ?? ""
-        let contextCaptureEnabled = UserDefaults.standard.object(forKey: contextCaptureEnabledStorageKey) == nil
-            ? true
-            : UserDefaults.standard.bool(forKey: contextCaptureEnabledStorageKey)
         let instructionExecutionGuardEnabled = UserDefaults.standard.object(
             forKey: instructionExecutionGuardEnabledStorageKey
         ) == nil
             ? true
             : UserDefaults.standard.bool(forKey: instructionExecutionGuardEnabledStorageKey)
         let customSystemPromptLastModified = UserDefaults.standard.string(forKey: customSystemPromptLastModifiedStorageKey) ?? ""
-        let customContextPromptLastModified = UserDefaults.standard.string(forKey: customContextPromptLastModifiedStorageKey) ?? ""
         let outputLanguage = UserDefaults.standard.string(forKey: outputLanguageStorageKey) ?? ""
-        let storedContextScreenshotMaxDimension = UserDefaults.standard.object(forKey: contextScreenshotMaxDimensionStorageKey) != nil
-            ? UserDefaults.standard.integer(forKey: contextScreenshotMaxDimensionStorageKey)
-            : Self.defaultContextScreenshotMaxDimension
-        let desktopScreenshotFallbackEnabled = DesktopScreenshotFallbackPreference.load(from: .standard)
-        let contextScreenshotMaxDimension = Self.normalizedContextScreenshotMaxDimension(storedContextScreenshotMaxDimension)
         let shortcutStartDelay = max(0, UserDefaults.standard.double(forKey: shortcutStartDelayStorageKey))
         let isCommandModeEnabled = UserDefaults.standard.object(forKey: commandModeEnabledStorageKey) == nil
             ? false
@@ -773,8 +606,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             key: ShortcutCleanupPreference.toggleStorageKey
         )
         let keepDictationInClipboardHistory = UserDefaults.standard.bool(forKey: keepDictationInClipboardHistoryStorageKey)
-        let realtimeStreamingEnabled = UserDefaults.standard.bool(forKey: realtimeStreamingEnabledStorageKey)
-        let realtimeStreamingModel = UserDefaults.standard.string(forKey: realtimeStreamingModelStorageKey) ?? ""
         let dictationAudioInterruptionEnabled = UserDefaults.standard.bool(
             forKey: dictationAudioInterruptionEnabledStorageKey
         )
@@ -796,12 +627,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
 
         let initialAccessibility = AXIsProcessTrusted()
-        let initialScreenCapturePermission = CGPreflightScreenCaptureAccess()
         var removedAudioFileNames: [String] = []
         do {
             removedAudioFileNames = try pipelineHistoryStore.trim(to: maxPipelineHistoryCount)
         } catch {
-            print("Failed to trim pipeline history during init: \(error)")
+            print("Failed to trim local history.")
         }
         for audioFileName in removedAudioFileNames {
             Self.deleteAudioFile(audioFileName)
@@ -810,29 +640,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         let selectedMicrophoneID = UserDefaults.standard.string(forKey: selectedMicrophoneStorageKey) ?? "default"
 
-        self.contextService = Self.makeAppContextService(
-            apiKey: apiKey,
-            baseURL: apiBaseURL,
-            customContextPrompt: customContextPrompt,
-            contextModel: contextModel,
-            contextScreenshotMaxDimension: contextScreenshotMaxDimension,
-            desktopScreenshotFallbackEnabled: desktopScreenshotFallbackEnabled
-        )
-        self.hasCompletedSetup = hasCompletedSetup
-        self.apiKey = apiKey
-        self.apiBaseURL = apiBaseURL
-        self.transcriptionAPIURL = transcriptionAPIURL
-        self.transcriptionAPIKey = transcriptionAPIKey
-        self.committedAPIConfiguration = ValidatedAPIConfiguration(
-            apiKey: apiKey,
-            baseURL: apiBaseURL,
-            transcriptionAPIURL: transcriptionAPIURL,
-            transcriptionAPIKey: transcriptionAPIKey
-        )
-        self.transcriptionModel = transcriptionModel
-        self.postProcessingModel = postProcessingModel
-        self.postProcessingFallbackModel = postProcessingFallbackModel
-        self.contextModel = contextModel
+        self.hasCompletedSetup = hasCompletedSetup && !apiKey.isEmpty
+        self.credentialWarning = loadError
+        self.committedAPIConfiguration = ValidatedAPIConfiguration(apiKey: apiKey)
         self.holdShortcut = shortcuts.hold
         self.toggleShortcut = shortcuts.toggle
         self.copyAgainShortcut = shortcuts.copyAgain
@@ -845,13 +655,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.customVocabulary = customVocabulary
         self.transcriptionLanguage = transcriptionLanguage
         self.customSystemPrompt = customSystemPrompt
-        self.customContextPrompt = customContextPrompt
-        self.contextCaptureEnabled = contextCaptureEnabled
         self.instructionExecutionGuardEnabled = instructionExecutionGuardEnabled
-        self.desktopScreenshotFallbackEnabled = desktopScreenshotFallbackEnabled
-        self.contextScreenshotMaxDimension = contextScreenshotMaxDimension
         self.customSystemPromptLastModified = customSystemPromptLastModified
-        self.customContextPromptLastModified = customContextPromptLastModified
         self.outputLanguage = outputLanguage
         self.shortcutStartDelay = shortcutStartDelay
         self.doubleTapToToggleEnabled = UserDefaults.standard.bool(forKey: doubleTapToToggleStorageKey)
@@ -861,8 +666,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.holdShortcutCleanupPreference = holdShortcutCleanupPreference
         self.toggleShortcutCleanupPreference = toggleShortcutCleanupPreference
         self.keepDictationInClipboardHistory = keepDictationInClipboardHistory
-        self.realtimeStreamingEnabled = realtimeStreamingEnabled
-        self.realtimeStreamingModel = realtimeStreamingModel
         self.dictationAudioInterruptionEnabled = dictationAudioInterruptionEnabled
         self.isPressEnterVoiceCommandEnabled = isPressEnterVoiceCommandEnabled
         self.alertSoundsEnabled = alertSoundsEnabled
@@ -870,10 +673,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.voiceMacros = initialMacros
         self.pipelineHistory = savedHistory
         self.hasAccessibility = initialAccessibility
-        self.hasScreenRecordingPermission = initialScreenCapturePermission
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
         self.selectedMicrophoneID = selectedMicrophoneID
         self.precomputeMacros()
+        if pipelineHistoryStore.legacyCleanupFailed {
+            errorMessage = "Could not remove old screen data from history. Check available disk space and restart FreeFlow."
+        }
 
         refreshAvailableMicrophones()
         installAudioDeviceObservers()
@@ -902,11 +707,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self?.handleOverlayStopButtonPressed()
             }
         }
-        overlayManager.onUpdateOverlayPressed = { [weak self] in
-            DispatchQueue.main.async {
-                self?.handleUpdateOverlayPressed()
-            }
-        }
 
         // Clear any stale recording flag left over from an unclean exit.
         AppState.writeRecordingStateFlag(false)
@@ -925,23 +725,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioDeviceObservers.removeAll()
     }
 
-    private static func loadStoredAPIKey(account: String) -> String {
-        if let storedKey = AppSettingsStorage.load(account: account), !storedKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return storedKey
-        }
-        return ""
+    func updateAPIConfiguration(_ configuration: ValidatedAPIConfiguration) throws {
+        let result = try KeychainStorage.save(configuration.apiKey)
+        credentialWarning = result.warning
+        committedAPIConfiguration = configuration
     }
-
-    private func persistAPIKey(_ value: String) {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            AppSettingsStorage.delete(account: apiKeyStorageKey)
-        } else {
-            AppSettingsStorage.save(trimmed, account: apiKeyStorageKey)
-        }
-    }
-
-    static let defaultAPIBaseURL = APIConfigurationSaveFlow.defaultBaseURL
 
     private struct StoredShortcutConfiguration {
         let hold: ShortcutBinding
@@ -961,41 +749,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let binding: ShortcutBinding?
         let hadStoredValue: Bool
         let didNormalize: Bool
-    }
-
-    private static func loadStoredAPIBaseURL(account: String) -> String {
-        if let stored = AppSettingsStorage.load(account: account), !stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return stored
-        }
-        return defaultAPIBaseURL
-    }
-
-    private static func loadStoredContextModel(key: String) -> String {
-        guard let stored = UserDefaults.standard.string(forKey: key) else {
-            return defaultContextModel
-        }
-
-        let trimmed = stored.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == deprecatedDefaultContextModel {
-            UserDefaults.standard.set(defaultContextModel, forKey: key)
-            return defaultContextModel
-        }
-
-        return trimmed.isEmpty ? defaultContextModel : trimmed
-    }
-
-    private static func loadStoredPostProcessingFallbackModel(key: String) -> String {
-        guard let stored = UserDefaults.standard.string(forKey: key) else {
-            return defaultPostProcessingFallbackModel
-        }
-
-        let trimmed = stored.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == deprecatedDefaultPostProcessingFallbackModel {
-            UserDefaults.standard.set(defaultPostProcessingFallbackModel, forKey: key)
-            return defaultPostProcessingFallbackModel
-        }
-
-        return trimmed.isEmpty ? defaultPostProcessingFallbackModel : trimmed
     }
 
     private static func loadShortcutConfiguration(
@@ -1051,93 +804,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         )
     }
 
-    static func normalizedContextScreenshotMaxDimension(_ value: Int) -> Int {
-        contextScreenshotDimensionOptions.contains(value)
-            ? value
-            : defaultContextScreenshotMaxDimension
-    }
-
-    static func makeAppContextService(
-        apiKey: String,
-        baseURL: String,
-        customContextPrompt: String,
-        contextModel: String,
-        contextScreenshotMaxDimension: Int,
-        desktopScreenshotFallbackEnabled: Bool
-    ) -> AppContextService {
-        AppContextService(
-            apiKey: apiKey,
-            baseURL: baseURL,
-            customContextPrompt: customContextPrompt,
-            contextModel: contextModel,
-            screenshotMaxDimension: CGFloat(normalizedContextScreenshotMaxDimension(contextScreenshotMaxDimension)),
-            desktopScreenshotFallbackEnabled: desktopScreenshotFallbackEnabled
-        )
-    }
-
-    func makeAppContextService() -> AppContextService {
-        Self.makeAppContextService(
-            apiKey: apiKey,
-            baseURL: apiBaseURL,
-            customContextPrompt: customContextPrompt,
-            contextModel: contextModel,
-            contextScreenshotMaxDimension: contextScreenshotMaxDimension,
-            desktopScreenshotFallbackEnabled: desktopScreenshotFallbackEnabled
-        )
-    }
-
-    func updateAPIConfiguration(
-        apiKey: String,
-        baseURL: String,
-        transcriptionAPIURL: String,
-        transcriptionAPIKey: String
-    ) {
-        isApplyingAPIConfiguration = true
-        self.apiKey = apiKey
-        self.apiBaseURL = baseURL
-        self.transcriptionAPIURL = transcriptionAPIURL
-        self.transcriptionAPIKey = transcriptionAPIKey
-        isApplyingAPIConfiguration = false
-        persistAPIKey(apiKey)
-        persistAPIBaseURL(baseURL)
-        persistOptionalAPIValue(transcriptionAPIURL, account: transcriptionAPIURLStorageKey)
-        persistOptionalAPIValue(transcriptionAPIKey, account: transcriptionAPIKeyStorageKey)
-        rebuildContextService()
-        committedAPIConfiguration = ValidatedAPIConfiguration(
-            apiKey: apiKey,
-            baseURL: baseURL,
-            transcriptionAPIURL: transcriptionAPIURL,
-            transcriptionAPIKey: transcriptionAPIKey
-        )
-    }
-
-    private func rebuildContextService() {
-        contextService = makeAppContextService()
-    }
-
-    private func persistAPIBaseURL(_ value: String) {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed == Self.defaultAPIBaseURL {
-            AppSettingsStorage.delete(account: apiBaseURLStorageKey)
-        } else {
-            AppSettingsStorage.save(trimmed, account: apiBaseURLStorageKey)
-        }
-    }
-
-    private func persistOptionalAPIValue(_ value: String, account: String) {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            AppSettingsStorage.delete(account: account)
-        } else {
-            AppSettingsStorage.save(trimmed, account: account)
-        }
-    }
-
-    private static func loadOptionalStoredAPIValue(account: String) -> String {
-        let stored = AppSettingsStorage.load(account: account) ?? ""
-        return stored.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     /// English name of the language selected in Transcription Language, which
     /// cleanup is asked to keep. Empty on Auto-detect: nothing is detected from
     /// the transcript.
@@ -1155,21 +821,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return normalized
     }
 
-    private var resolvedTranscriptionBaseURL: String {
-        let trimmed = transcriptionAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? apiBaseURL : trimmed
-    }
-
-    private var resolvedTranscriptionAPIKey: String {
-        let trimmed = transcriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? apiKey : trimmed
-    }
-
     func makeTranscriptionService() throws -> TranscriptionService {
         try TranscriptionService(
-            apiKey: resolvedTranscriptionAPIKey,
-            baseURL: resolvedTranscriptionBaseURL,
-            transcriptionModel: transcriptionModel,
+            apiKey: apiKey,
             language: resolvedTranscriptionLanguage
         )
     }
@@ -1256,15 +910,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             try FileManager.default.copyItem(at: tempURL, to: destURL)
             return SavedAudioFile(fileName: fileName, fileURL: destURL)
         } catch {
-            os_log(
-                .error,
-                log: recordingLog,
-                "failed to persist audio file %{public}@ from %{public}@ to %{public}@ : %{public}@",
-                fileName,
-                tempURL.path,
-                destURL.path,
-                error.localizedDescription
-            )
             return nil
         }
     }
@@ -1311,24 +956,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return
         }
 
-        let restoredContext = AppContext(
-            appName: nil,
-            bundleIdentifier: nil,
-            windowTitle: nil,
-            selectedText: nil,
-            currentActivity: item.contextSummary,
-            contextSystemPrompt: item.contextSystemPrompt,
-            contextPrompt: item.contextPrompt,
-            screenshotDataURL: item.contextScreenshotDataURL,
-            screenshotMimeType: item.contextScreenshotDataURL != nil ? "image/jpeg" : nil,
-            screenshotError: nil
-        )
-
         let postProcessingService = PostProcessingService(
             apiKey: apiKey,
-            baseURL: apiBaseURL,
-            preferredModel: postProcessingModel,
-            preferredFallbackModel: postProcessingFallbackModel,
             instructionExecutionGuardEnabled: instructionExecutionGuardEnabled
         )
         let capturedCustomVocabulary = customVocabulary
@@ -1353,7 +982,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 let result = await self.processTranscript(
                     parsedTranscript.transcript,
                     intent: restoredIntent,
-                    context: restoredContext,
                     postProcessingService: postProcessingService,
                     customVocabulary: capturedCustomVocabulary,
                     customSystemPrompt: capturedCustomSystemPrompt,
@@ -1373,25 +1001,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     let updatedItem = PipelineHistoryItem(
                         intent: item.intent,
                         selectedText: item.selectedText,
-                        capturedSelection: item.capturedSelection,
                         id: item.id,
                         timestamp: item.timestamp,
                         rawTranscript: parsedTranscript.transcript,
                         postProcessedTranscript: finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
                         postProcessingPrompt: postProcessingPrompt,
                         systemPrompt: item.systemPrompt,
-                        contextSummary: item.contextSummary,
-                        contextSystemPrompt: item.contextSystemPrompt,
-                        contextPrompt: item.contextPrompt,
-                        contextScreenshotDataURL: item.contextScreenshotDataURL,
-                        contextScreenshotStatus: item.contextScreenshotStatus,
                         postProcessingStatus: processingStatus,
                         debugStatus: "Retried",
                         customVocabulary: item.customVocabulary,
-                        audioFileName: item.audioFileName,
-                        contextAppName: item.contextAppName,
-                        contextBundleIdentifier: item.contextBundleIdentifier,
-                        contextWindowTitle: item.contextWindowTitle
+                        audioFileName: item.audioFileName
                     )
                     PipelineHistoryRetry.finish(
                         commit: { try pipelineHistoryStore.commitRetry(updatedItem) },
@@ -1409,25 +1028,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     let updatedItem = PipelineHistoryItem(
                         intent: item.intent,
                         selectedText: item.selectedText,
-                        capturedSelection: item.capturedSelection,
                         id: item.id,
                         timestamp: item.timestamp,
                         rawTranscript: item.rawTranscript,
                         postProcessedTranscript: item.postProcessedTranscript,
                         postProcessingPrompt: item.postProcessingPrompt,
                         systemPrompt: item.systemPrompt,
-                        contextSummary: item.contextSummary,
-                        contextSystemPrompt: item.contextSystemPrompt,
-                        contextPrompt: item.contextPrompt,
-                        contextScreenshotDataURL: item.contextScreenshotDataURL,
-                        contextScreenshotStatus: item.contextScreenshotStatus,
                         postProcessingStatus: "Error: \(error.localizedDescription)",
                         debugStatus: "Retry failed",
                         customVocabulary: item.customVocabulary,
-                        audioFileName: item.audioFileName,
-                        contextAppName: item.contextAppName,
-                        contextBundleIdentifier: item.contextBundleIdentifier,
-                        contextWindowTitle: item.contextWindowTitle
+                        audioFileName: item.audioFileName
                     )
                     do {
                         try pipelineHistoryStore.update(updatedItem)
@@ -1443,16 +1053,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
         accessibilityTimer?.invalidate()
         accessibilityTimer = nil
         hasAccessibility = AXIsProcessTrusted()
-        hasScreenRecordingPermission = hasScreenCapturePermission()
-        if hasAccessibility && hasScreenRecordingPermission {
+        if hasAccessibility {
             return
         }
         accessibilityTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.hasAccessibility = AXIsProcessTrusted()
-                self.hasScreenRecordingPermission = self.hasScreenCapturePermission()
-                if self.hasAccessibility && self.hasScreenRecordingPermission {
+                if self.hasAccessibility {
                     self.accessibilityTimer?.invalidate()
                     self.accessibilityTimer = nil
                 }
@@ -1504,31 +1112,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 completion(false)
             }
         }
-    }
-
-    func hasScreenCapturePermission() -> Bool {
-        CGPreflightScreenCaptureAccess()
-    }
-
-    func requestScreenCapturePermission() {
-        // ScreenCaptureKit triggers the "Screen & System Audio Recording"
-        // permission dialog on macOS Sequoia+, correctly identifying the
-        // running app (unlike the legacy CGWindowListCreateImage path).
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                let granted = CGPreflightScreenCaptureAccess()
-                self?.hasScreenRecordingPermission = granted
-                if !granted {
-                    self?.openScreenCaptureSettings()
-                }
-            }
-        }
-
-        hasScreenRecordingPermission = CGPreflightScreenCaptureAccess()
-    }
-
-    func openScreenCaptureSettings() {
-        openPrivacySettingsPane("Privacy_ScreenCapture")
     }
 
     private func openPrivacySettingsPane(_ pane: String) {
@@ -1831,7 +1414,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         pendingEditModeActivation?.cancel()
         guard shouldMonitorHotkeys, isCommandModeEnabled, AXIsProcessTrusted(),
               let app = NSWorkspace.shared.frontmostApplication,
-              snapshot == nil || app.bundleIdentifier == snapshot?.bundleIdentifier else { return }
+              snapshot == nil || app.processIdentifier == snapshot?.processIdentifier else { return }
         let pid = app.processIdentifier
         guard pid > 0 else { return }
         let request = LazyAccessibilityRequest()
@@ -1888,7 +1471,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             hotkeyMonitoringErrorMessage = nil
         } catch {
             hotkeyMonitoringErrorMessage = error.localizedDescription
-            os_log(.error, log: recordingLog, "Hotkey monitoring failed to start: %{public}@", error.localizedDescription)
         }
     }
 
@@ -1915,7 +1497,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         switch action {
         case .start(let mode):
-            os_log(.info, log: recordingLog, "Shortcut start fired for mode %{public}@", mode.rawValue)
             scheduleShortcutStart(mode: mode)
         case .stop:
             cancelPendingShortcutStart()
@@ -1981,7 +1562,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     func toggleRecording() {
-        os_log(.info, log: recordingLog, "toggleRecording() called, isRecording=%{public}d", isRecording)
         cancelPendingShortcutStart()
         if isRecording {
             stopAndTranscribe()
@@ -2010,16 +1590,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioLevelCancellable?.cancel()
         audioLevelCancellable = nil
         cancelRecordingInitializationTimer()
-        contextCaptureTask?.cancel()
-        contextCaptureTask = nil
-        capturedContext = nil
         currentSessionIntent = .dictation
         isRecording = false
         errorMessage = nil
         debugStatusMessage = "Cancelled"
         statusText = "Cancelled"
         overlayManager.dismiss()
-        tearDownRealtimeService()
         audioRecorder.cancelRecording()
         restoreAudioInterruptionIfNeeded()
         endCriticalDictationActivity()
@@ -2035,9 +1611,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         textInsertionTargetID = nil
         transcriptionTask?.cancel()
         transcriptionTask = nil
-        contextCaptureTask?.cancel()
-        contextCaptureTask = nil
-        capturedContext = nil
         shortcutSessionController.reset()
         shortcutCleanupSession.reset()
         activeRecordingTriggerMode = nil
@@ -2065,7 +1638,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private func scheduleShortcutStart(mode: RecordingTriggerMode) {
         textInsertionTargetID = nil
         cancelPendingShortcutStart(resetMode: false)
-        pendingSelectionSnapshot = contextService.collectSelectionSnapshot(captureInsertionTarget: originalFieldInsertionEnabled)
+        pendingSelectionSnapshot = selectionService.collectSelectionSnapshot(readSelection: isCommandModeEnabled, captureInsertionTarget: originalFieldInsertionEnabled)
         rearmLazyAccessibilityTreeIfSelectionMissing(pendingSelectionSnapshot)
         pendingManualCommandInvocation = hotkeyManager.currentPressedModifiers.contains(
             commandModeManualModifier.shortcutModifier
@@ -2193,13 +1766,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         triggerMode: RecordingTriggerMode,
         cleanupOrigin: ShortcutCleanupSessionOrigin
     ) {
-        let t0 = CFAbsoluteTimeGetCurrent()
-        os_log(.info, log: recordingLog, "startRecording() entered")
         guard !isRecording && !isTranscribing else { return }
         shortcutCleanupSession.reset()
         let scheduledSelectionSnapshot = pendingSelectionSnapshot
         let selectionSnapshot = scheduledSelectionSnapshot
-            ?? contextService.collectSelectionSnapshot(captureInsertionTarget: originalFieldInsertionEnabled)
+            ?? selectionService.collectSelectionSnapshot(readSelection: isCommandModeEnabled, captureInsertionTarget: originalFieldInsertionEnabled)
         let scheduledManualCommandInvocation = pendingManualCommandInvocation
         cancelPendingShortcutStart()
         guard prepareRecordingStart(
@@ -2207,25 +1778,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
             selectionSnapshot: selectionSnapshot,
             manualCommandRequested: scheduledSelectionSnapshot == nil
                 ? hotkeyManager.currentPressedModifiers.contains(commandModeManualModifier.shortcutModifier)
-                : scheduledManualCommandInvocation,
-            startedAt: t0
+                : scheduledManualCommandInvocation
         ) else { return }
         guard ensureMicrophoneAccess(
             selectionSnapshot: selectionSnapshot,
             cleanupOrigin: cleanupOrigin
         ) else { return }
-        os_log(.info, log: recordingLog, "mic access check passed: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
         applyAudioInterruptionIfNeeded()
         beginRecording(triggerMode: triggerMode, cleanupOrigin: cleanupOrigin)
-        os_log(.info, log: recordingLog, "startRecording() finished: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
     }
 
     /// Latches the supplied snapshot into the recording so later preference changes cannot redirect it.
     private func prepareRecordingStart(
         triggerMode: RecordingTriggerMode,
         selectionSnapshot: AppSelectionSnapshot? = nil,
-        manualCommandRequested: Bool? = nil,
-        startedAt: CFAbsoluteTime? = nil
+        manualCommandRequested: Bool? = nil
     ) -> Bool {
         textInsertionTargetID = nil
         activeRecordingTriggerMode = triggerMode
@@ -2242,11 +1809,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             showAccessibilityAlert()
             return false
         }
-        if let startedAt {
-            os_log(.info, log: recordingLog, "accessibility check passed: %.3fms", (CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
-        }
 
-        let selectionSnapshot = selectionSnapshot ?? contextService.collectSelectionSnapshot(captureInsertionTarget: originalFieldInsertionEnabled)
+        let selectionSnapshot = selectionSnapshot ?? selectionService.collectSelectionSnapshot(readSelection: isCommandModeEnabled, captureInsertionTarget: originalFieldInsertionEnabled)
         activeOriginalFieldInsertionEnabled = selectionSnapshot.usesOriginalFieldInsertion
         activeTextInsertionTarget = activeOriginalFieldInsertionEnabled ? selectionSnapshot.textInsertionTarget : nil
         textInsertionTargetID = activeTextInsertionTarget?.identifier
@@ -2258,37 +1822,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             manualCommandRequested: manualCommandRequested
         ) else { return false }
 
-        if resolvedIntent.isCommandMode && contextCaptureEnabled {
-            guard ensureScreenCaptureAccess() else { return false }
-            if let startedAt {
-                os_log(.info, log: recordingLog, "screen capture check passed: %.3fms", (CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
-            }
-        } else {
-            hasScreenRecordingPermission = hasScreenCapturePermission()
-        }
-
         currentSessionIntent = resolvedIntent
         overlayManager.setRecordingTriggerMode(triggerMode, animated: false)
-        return true
-    }
-
-    private func ensureScreenCaptureAccess() -> Bool {
-        let granted = hasScreenCapturePermission()
-        hasScreenRecordingPermission = granted
-        guard granted else {
-            let message = "Screen recording permission not granted. Enable in System Settings > Privacy & Security > Screen Recording."
-            errorMessage = message
-            statusText = "Screenshot Required"
-            activeRecordingTriggerMode = nil
-            shortcutCleanupSession.reset()
-            activeTextInsertionTarget = nil
-            currentSessionIntent = .dictation
-            shortcutSessionController.reset()
-            playAlertSound(named: "Basso")
-            showScreenshotPermissionAlert(message: message)
-            return false
-        }
-
         return true
     }
 
@@ -2435,7 +1970,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         triggerMode: RecordingTriggerMode,
         cleanupOrigin: ShortcutCleanupSessionOrigin
     ) {
-        os_log(.info, log: recordingLog, "beginRecording() entered")
         shortcutCleanupSession.start(
             origin: cleanupOrigin,
             globalPreserveExactWording: preserveExactWording,
@@ -2448,7 +1982,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         isRecording = true
         statusText = "Starting..."
-        hasShownScreenshotPermissionAlert = false
         // Keep this recording's display preference fixed, including during startup silence.
         let showsRecordingTimer =
             RecordingTimerPreference.load(from: .standard)
@@ -2464,7 +1997,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         initTimer.setEventHandler { [weak self] in
             guard let self, !overlayShown else { return }
             overlayShown = true
-            os_log(.info, log: recordingLog, "engine slow — showing initializing overlay")
             self.clearPendingOverlayDismissToken()
             self.overlayManager.showInitializing(
                 mode: self.activeRecordingTriggerMode ?? triggerMode,
@@ -2480,7 +2012,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             // Do not enqueue again: cancellation could invalidate it between main-queue blocks.
             guard let self, self.isRecording, self.activeRecordingTriggerMode != nil else { return }
             self.cancelRecordingInitializationTimer()
-            os_log(.info, log: recordingLog, "first real audio — transitioning to waveform")
             self.statusText = "Recording..."
             self.clearPendingOverlayDismissToken()
             if overlayShown {
@@ -2509,20 +2040,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
         }
 
-        startRealtimeStreamingIfEnabled()
-
         // Start engine on background thread so UI isn't blocked
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let t0 = CFAbsoluteTimeGetCurrent()
             do {
                 try self.audioRecorder.startRecording(deviceUID: deviceUID, timingGeneration: timingGeneration)
-                os_log(.info, log: recordingLog, "audioRecorder.startRecording() done: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
                 DispatchQueue.main.async { [self] in
                     guard self.isRecording, self.activeRecordingTriggerMode != nil else { return }
-                    if self.contextCaptureEnabled {
-                        self.startContextCapture()
-                    }
                     self.audioLevelCancellable = self.audioRecorder.$audioLevel
                         .receive(on: DispatchQueue.main)
                         .sink { [weak self] level in
@@ -2545,10 +2069,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioRecorder.onRecordingFailure = nil
         audioLevelCancellable?.cancel()
         audioLevelCancellable = nil
-        contextCaptureTask?.cancel()
-        contextCaptureTask = nil
-        capturedContext = nil
-        tearDownRealtimeService()
         audioRecorder.cleanup()
         restoreAudioInterruptionIfNeeded()
         isRecording = false
@@ -2734,14 +2254,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private func processTranscript(
         _ rawTranscript: String,
         intent: SessionIntent,
-        context: AppContext,
         postProcessingService: PostProcessingService,
         customVocabulary: String,
         customSystemPrompt: String,
         outputLanguage: String = "",
         dictationLanguage: String = "",
-        preserveExactWording: Bool,
-        contextGeneration: UUID? = nil
+        preserveExactWording: Bool
     ) async -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String) {
         let trimmedRawTranscript = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -2749,35 +2267,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return ("", .skippedEmptyRawTranscript, "")
         }
 
-        let contextSummaryProvider: (@Sendable () async -> String)?
-        if let contextGeneration {
-            contextSummaryProvider = { [weak self] in
-                await self?.contextSummaryForRequest(context, generation: contextGeneration) ?? ""
-            }
-        } else {
-            // History retries intentionally reuse their saved context.
-            contextSummaryProvider = nil
-        }
-
         if case .command(let invocation, let selectedText) = intent {
             do {
                 let result = try await postProcessingService.commandTransform(
                     selectedText: selectedText,
                     voiceCommand: rawTranscript,
-                    context: context,
                     customVocabulary: customVocabulary,
-                    outputLanguage: outputLanguage,
-                    contextSummaryProvider: contextSummaryProvider
+                    outputLanguage: outputLanguage
                 )
                 return (result.transcript, .commandModeSucceeded(invocation: invocation), result.prompt)
             } catch {
-                os_log(.error, log: recordingLog, "Edit mode failed: %{public}@", error.localizedDescription)
                 return (selectedText, .commandModeFailedFallback(invocation: invocation), "")
             }
         }
 
         if let macro = findMatchingMacro(for: trimmedRawTranscript) {
-            os_log(.info, log: recordingLog, "Voice macro triggered: %{public}@", macro.command)
             return (macro.payload, .voiceMacro(command: macro.command), "")
         }
 
@@ -2804,9 +2308,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 )
                 return (result.transcript, .preservedExactWordingTranslated, result.prompt)
             } catch {
-                os_log(.error, log: recordingLog,
-                       "Verbatim translation failed: %{public}@",
-                       error.localizedDescription)
                 return (trimmedRawTranscript, .preservedExactWordingTranslationFailedFallback, "")
             }
         }
@@ -2814,31 +2315,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
         do {
             let result = try await postProcessingService.postProcess(
                 transcript: trimmedRawTranscript,
-                context: context,
                 customVocabulary: customVocabulary,
                 customSystemPrompt: customSystemPrompt,
                 outputLanguage: outputLanguage,
-                dictationLanguage: dictationLanguage,
-                contextSummaryProvider: contextSummaryProvider
+                dictationLanguage: dictationLanguage
             )
             return (result.transcript, .cleanup(result.cleanupOutcome), result.prompt)
         } catch {
-            os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
             return (trimmedRawTranscript, .cleanup(.rawFallback), "")
-        }
-    }
-
-    /// Await the realtime WebSocket's final transcript. If it errors out (or
-    /// was never started) fall back to the file-based POST so the user still
-    /// gets a transcript. Runs the realtime commit and file upload in that
-    /// strict order to avoid paying for both when realtime succeeds.
-    private static func resolveRawTranscript(
-        realtimeService: RealtimeTranscriptionService?,
-        fileService: TranscriptionService,
-        fileURL: URL
-    ) async throws -> String {
-        try await RealtimeTranscriptFallback.resolve(realtime: realtimeService) {
-            try await fileService.transcribe(fileURL: fileURL)
         }
     }
 
@@ -2860,18 +2344,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioLevelCancellable?.cancel()
         audioLevelCancellable = nil
         debugStatusMessage = "Preparing audio"
-        let contextGeneration = contextCaptureGeneration
-        let sessionContext = capturedContext
-        let inFlightContextTask = contextCaptureTask
-        capturedContext = nil
-        // Keep the handle so disabling context or cancelling transcription can cancel it.
         lastRawTranscript = ""
         lastPostProcessedTranscript = ""
-        lastContextSummary = ""
         lastPostProcessingStatus = ""
         lastPostProcessingPrompt = ""
-        lastContextScreenshotDataURL = nil
-        lastContextScreenshotStatus = "No screenshot"
         isRecording = false
         restoreAudioInterruptionIfNeeded()
         isTranscribing = true
@@ -2893,7 +2369,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
 
             guard self.isTranscribing else {
-                self.tearDownRealtimeService()
                 self.audioRecorder.cleanup()
                 self.refreshAvailableMicrophonesIfNeeded()
                 return
@@ -2905,41 +2380,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.statusText = "Transcribing..."
             self.debugStatusMessage = "Transcribing audio"
 
-        let postProcessingService = PostProcessingService(
-            apiKey: apiKey,
-            baseURL: apiBaseURL,
-            preferredModel: postProcessingModel,
-            preferredFallbackModel: postProcessingFallbackModel,
-            instructionExecutionGuardEnabled: instructionExecutionGuardEnabled
-        )
+            let postProcessingService = PostProcessingService(
+                apiKey: self.apiKey,
+                instructionExecutionGuardEnabled: self.instructionExecutionGuardEnabled
+            )
 
-            let activeRealtime = self.realtimeService
-            self.realtimeService = nil
-            self.audioRecorder.onPCM16Samples = nil
             self.transcriptionTask?.cancel()
             guard self.isTranscribing else {
                 if let savedAudioFile {
                     Self.deleteAudioFile(savedAudioFile.fileName)
                 }
                 self.transcribingAudioFileName = nil
-                activeRealtime?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
                 return
             }
             self.transcriptionTask = Task {
-                defer {
-                    activeRealtime?.cancel()
-                }
                 do {
                     let transcriptionService = try self.makeTranscriptionService()
-                    async let transcript = Self.resolveRawTranscript(
-                        realtimeService: activeRealtime,
-                        fileService: transcriptionService,
-                        fileURL: transcriptionFileURL
-                    )
-                    let rawTranscript = try await transcript
+                    let rawTranscript = try await transcriptionService.transcribe(fileURL: transcriptionFileURL)
                     let parsedTranscript = Self.parseTranscriptCommands(
                         from: rawTranscript,
                         pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
@@ -2955,7 +2415,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             self?.lastTranscript = bootstrapTranscript
                         }
                     }
-                    let appContext = await self.contextForTranscription(sessionContext, task: inFlightContextTask)
                     try Task.checkCancellation()
                     await MainActor.run { [weak self] in
                         self?.debugStatusMessage = "Running post-processing"
@@ -2963,48 +2422,32 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     let result = await self.processTranscript(
                         parsedTranscript.transcript,
                         intent: sessionIntent,
-                        context: appContext,
                         postProcessingService: postProcessingService,
                         customVocabulary: self.customVocabulary,
                         customSystemPrompt: self.customSystemPrompt,
                         outputLanguage: self.outputLanguage,
                         dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
-                        preserveExactWording: preserveExactWordingForSession,
-                        contextGeneration: contextGeneration
+                        preserveExactWording: preserveExactWordingForSession
                     )
                     try Task.checkCancellation()
 
                     await MainActor.run {
                         guard self.isTranscribing else { return }
-                        let publication = self.contextForPublication(
-                            appContext, prompt: result.prompt, generation: contextGeneration
-                        )
-                        let appContext = publication.context
-                        self.lastContextSummary = appContext.contextSummary
-                        self.lastContextScreenshotDataURL = appContext.screenshotDataURL
-                        self.lastContextScreenshotStatus = appContext.screenshotError
-                            ?? "available (\(appContext.screenshotMimeType ?? "image"))"
-                        self.lastContextAppName = appContext.appName ?? ""
-                        self.lastContextBundleIdentifier = appContext.bundleIdentifier ?? ""
-                        self.lastContextWindowTitle = appContext.windowTitle ?? ""
-                        self.lastContextSelectedText = appContext.selectedText ?? ""
-                        self.lastContextLLMPrompt = appContext.contextPrompt ?? ""
                         let trimmedRawTranscript = parsedTranscript.transcript
                         let trimmedFinalTranscript = result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                         let processingStatus = Self.statusMessage(
                             for: result.outcome,
                             parsedTranscript: parsedTranscript
                         )
-                        self.lastPostProcessingPrompt = publication.prompt
+                        self.lastPostProcessingPrompt = result.prompt
                         self.lastRawTranscript = trimmedRawTranscript
                         self.lastPostProcessedTranscript = trimmedFinalTranscript
                         self.lastPostProcessingStatus = processingStatus
                         self.recordPipelineHistoryEntry(
                             rawTranscript: trimmedRawTranscript,
                             postProcessedTranscript: trimmedFinalTranscript,
-                            postProcessingPrompt: publication.prompt,
+                            postProcessingPrompt: result.prompt,
                             systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
-                            context: appContext,
                             processingStatus: processingStatus,
                             intent: sessionIntent,
                             audioFileName: savedAudioFile?.fileName
@@ -3031,9 +2474,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         if trimmedFinalTranscript.isEmpty {
                             self.statusText = shouldPressEnterAfterPaste ? enterOnlyStatusText : "Nothing to transcribe"
                             self.clearPendingOverlayDismissToken()
-                            if !self.showPostTranscriptionUpdateReminderIfNeeded() {
-                                self.overlayManager.dismiss()
-                            }
+                            self.overlayManager.dismiss()
                             if shouldPressEnterAfterPaste {
                                 if useOriginalFieldInsertion {
                                     if let textInsertionTarget {
@@ -3053,9 +2494,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 self.scheduleOverlayDismissAfterFailureIndicator(after: 2.5)
                             } else {
                                 self.clearPendingOverlayDismissToken()
-                                if !self.showPostTranscriptionUpdateReminderIfNeeded() {
-                                    self.overlayManager.dismiss()
-                                }
+                                self.overlayManager.dismiss()
                             }
 
                             self.insertTranscriptWhenShortcutReleased(
@@ -3076,12 +2515,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.endCriticalDictationActivity()
                     }
                 } catch {
-                    let resolvedContext = await self.contextForTranscription(sessionContext, task: inFlightContextTask)
                     await MainActor.run {
                         guard self.isTranscribing else { return }
-                        let resolvedContext = self.contextForPublication(
-                            resolvedContext, prompt: "", generation: contextGeneration
-                        ).context
                         self.transcriptionTask = nil
                         self.transcribingAudioFileName = nil
                         let userFacingErrorMessage = self.formattedTranscriptionError(error)
@@ -3092,18 +2527,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.overlayManager.showError(userFacingErrorMessage)
                         self.lastPostProcessedTranscript = ""
                         self.lastRawTranscript = ""
-                        self.lastContextSummary = ""
                         self.lastPostProcessingStatus = "Error: \(error.localizedDescription)"
                         self.lastPostProcessingPrompt = ""
-                        self.lastContextScreenshotDataURL = resolvedContext.screenshotDataURL
-                        self.lastContextScreenshotStatus = resolvedContext.screenshotError
-                            ?? "available (\(resolvedContext.screenshotMimeType ?? "image"))"
                         self.recordPipelineHistoryEntry(
                             rawTranscript: "",
                             postProcessedTranscript: "",
                             postProcessingPrompt: "",
                             systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
-                            context: resolvedContext,
                             processingStatus: "Error: \(error.localizedDescription)",
                             intent: sessionIntent,
                             audioFileName: savedAudioFile?.fileName
@@ -3127,7 +2557,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         postProcessedTranscript: String,
         postProcessingPrompt: String,
         systemPrompt: String,
-        context: AppContext,
         processingStatus: String,
         intent: SessionIntent,
         audioFileName: String? = nil
@@ -3135,25 +2564,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let newEntry = PipelineHistoryItem(
             intent: intent.persistedIntent,
             selectedText: intent.persistedSelectedText,
-            capturedSelection: context.selectedText,
             timestamp: Date(),
             rawTranscript: rawTranscript,
             postProcessedTranscript: postProcessedTranscript,
             postProcessingPrompt: postProcessingPrompt,
             systemPrompt: systemPrompt,
-            contextSummary: context.contextSummary,
-            contextSystemPrompt: context.contextSystemPrompt,
-            contextPrompt: context.contextPrompt,
-            contextScreenshotDataURL: context.screenshotDataURL,
-            contextScreenshotStatus: context.screenshotError
-                ?? "available (\(context.screenshotMimeType ?? "image"))",
             postProcessingStatus: processingStatus,
             debugStatus: debugStatusMessage,
             customVocabulary: customVocabulary,
-            audioFileName: audioFileName,
-            contextAppName: context.appName,
-            contextBundleIdentifier: context.bundleIdentifier,
-            contextWindowTitle: context.windowTitle
+            audioFileName: audioFileName
         )
         do {
             let removedAudioFileNames = try pipelineHistoryStore.append(newEntry, maxCount: maxPipelineHistoryCount)
@@ -3166,158 +2585,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    private func startRealtimeStreamingIfEnabled() {
-        guard realtimeStreamingEnabled else { return }
-        let trimmedBase = resolvedTranscriptionBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBase.isEmpty else {
-            os_log(.info, log: recordingLog, "realtime streaming requested but base URL is empty — skipping")
-            return
-        }
-        let model = realtimeStreamingModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let config = RealtimeTranscriptionService.Configuration(
-            baseURL: trimmedBase,
-            apiKey: resolvedTranscriptionAPIKey,
-            model: model,
-            language: resolvedTranscriptionLanguage
-        )
-        let service = RealtimeTranscriptionService(config: config)
-        do {
-            try service.start()
-        } catch {
-            os_log(.error, log: recordingLog, "failed to start realtime service: %{public}@", error.localizedDescription)
-            return
-        }
-        realtimeService = service
-        audioRecorder.onPCM16Samples = { [weak service] data in
-            service?.appendPCM16(data)
-        }
-    }
-
-    private func tearDownRealtimeService() {
-        audioRecorder.onPCM16Samples = nil
-        realtimeService?.cancel()
-        realtimeService = nil
-    }
-
-    private func startContextCapture() {
-        guard contextCaptureEnabled else { return }
-        contextCaptureTask?.cancel()
-        capturedContext = nil
-        lastContextSummary = "Collecting app context..."
-        lastPostProcessingStatus = ""
-        lastContextScreenshotDataURL = nil
-        lastContextScreenshotStatus = "Collecting screenshot..."
-
-        contextCaptureTask = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return nil }
-            let context = await self.contextService.collectContext()
-            guard !Task.isCancelled else { return nil }
-            return await MainActor.run {
-                guard !Task.isCancelled, self.contextCaptureEnabled else { return nil }
-                self.capturedContext = context
-                self.lastContextSummary = context.contextSummary
-                self.lastContextScreenshotDataURL = context.screenshotDataURL
-                self.lastContextScreenshotStatus = context.screenshotError
-                    ?? "available (\(context.screenshotMimeType ?? "image"))"
-                self.lastContextAppName = context.appName ?? ""
-                self.lastContextBundleIdentifier = context.bundleIdentifier ?? ""
-                self.lastContextWindowTitle = context.windowTitle ?? ""
-                self.lastContextSelectedText = context.selectedText ?? ""
-                self.lastContextLLMPrompt = context.contextPrompt ?? ""
-                self.lastPostProcessingStatus = "App context captured"
-                self.handleScreenshotCaptureIssue(context.screenshotError)
-                return context
-            }
-        }
-    }
-
-    private func contextForTranscription(
-        _ snapshot: AppContext?, task: Task<AppContext?, Never>?
-    ) async -> AppContext {
-        guard contextCaptureEnabled, task?.isCancelled != true else { return Self.disabledContext() }
-        let context: AppContext?
-        if let snapshot {
-            context = snapshot
-        } else {
-            context = await task?.value
-        }
-        // The preference can change while waiting, including off and back on.
-        guard contextCaptureEnabled, task?.isCancelled != true else { return Self.disabledContext() }
-        return context ?? fallbackContextAtStop()
-    }
-
-    // Recheck each cleanup/Edit Mode request, including fallback attempts.
-    @MainActor
-    private func contextSummaryForRequest(_ context: AppContext, generation: UUID) -> String {
-        guard contextCaptureEnabled, generation == contextCaptureGeneration else { return "" }
-        return context.summaryForPostProcessing
-    }
-
-    /// Rechecks invalidation after processing, before context or derived prompts enter UI/history.
-    private func contextForPublication(
-        _ context: AppContext, prompt: String, generation: UUID
-    ) -> (context: AppContext, prompt: String) {
-        guard contextCaptureEnabled, generation == contextCaptureGeneration else {
-            return (Self.disabledContext(), "")
-        }
-        return (context, prompt)
-    }
-
-    private static func disabledContext() -> AppContext {
-        AppContext(
-            appName: nil,
-            bundleIdentifier: nil,
-            windowTitle: nil,
-            selectedText: nil,
-            currentActivity: "Active window context disabled.",
-            contextSystemPrompt: nil,
-            contextPrompt: nil,
-            screenshotDataURL: nil,
-            screenshotMimeType: nil,
-            screenshotError: "Disabled in Settings"
-        )
-    }
-
-    private func fallbackContextAtStop() -> AppContext {
-        let frontmostApp = NSWorkspace.shared.frontmostApplication
-        let windowTitle = focusedWindowTitle(for: frontmostApp)
-        return AppContext(
-            appName: frontmostApp?.localizedName,
-            bundleIdentifier: frontmostApp?.bundleIdentifier,
-            windowTitle: windowTitle,
-            selectedText: nil,
-            currentActivity: "Could not refresh app context at stop time; using text-only post-processing.",
-            contextSystemPrompt: resolvedContextSystemPrompt(),
-            contextPrompt: nil,
-            screenshotDataURL: nil,
-            screenshotMimeType: nil,
-            screenshotError: "No app context captured before stop"
-        )
-    }
-
-    private func resolvedContextSystemPrompt() -> String {
-        let trimmedPrompt = customContextPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmedPrompt.isEmpty ? AppContextService.defaultContextPrompt : trimmedPrompt
-    }
-
-    private func focusedWindowTitle(for app: NSRunningApplication?) -> String? {
-        guard let app else { return nil }
-        let appElement = AXUIElementCreateApplication(app.processIdentifier)
-        return focusedWindowTitle(from: appElement)
-    }
-
-    private func focusedWindowTitle(from appElement: AXUIElement) -> String? {
-        guard let focusedWindow = accessibilityElement(from: appElement, attribute: kAXFocusedWindowAttribute as CFString) else {
-            return nil
-        }
-
-        guard let windowTitle = accessibilityString(from: focusedWindow, attribute: kAXTitleAttribute as CFString) else {
-            return nil
-        }
-
-        return trimmedText(windowTitle)
-    }
-
     private func accessibilityElement(from element: AXUIElement, attribute: CFString) -> AXUIElement? {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, attribute, &value)
@@ -3327,89 +2594,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return nil
         }
         return unsafeBitCast(rawValue, to: AXUIElement.self)
-    }
-
-    private func accessibilityString(from element: AXUIElement, attribute: CFString) -> String? {
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, attribute, &value)
-        guard result == .success, let stringValue = value as? String else { return nil }
-        return stringValue
-    }
-
-    private func trimmedText(_ value: String) -> String? {
-        let trimmed = value
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\n", with: " ")
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private func handleScreenshotCaptureIssue(_ message: String?) {
-        guard let message, !message.isEmpty else {
-            hasShownScreenshotPermissionAlert = false
-            return
-        }
-
-        os_log(.error, "Screenshot capture issue: %{public}@", message)
-
-        if isScreenCapturePermissionError(message) && !hasShownScreenshotPermissionAlert {
-            hasScreenRecordingPermission = false
-            guard currentSessionIntent.isCommandMode else { return }
-            errorMessage = message
-            hasShownScreenshotPermissionAlert = true
-
-            // Permission errors are fatal — stop recording
-            tearDownRealtimeService()
-            audioRecorder.cancelRecording()
-            audioLevelCancellable?.cancel()
-            audioLevelCancellable = nil
-            contextCaptureTask?.cancel()
-            contextCaptureTask = nil
-            capturedContext = nil
-            isRecording = false
-            restoreAudioInterruptionIfNeeded()
-            shortcutSessionController.reset()
-            shortcutCleanupSession.reset()
-            activeRecordingTriggerMode = nil
-            activeTextInsertionTarget = nil
-            endCriticalDictationActivity()
-            statusText = "Screenshot Required"
-            overlayManager.dismiss()
-
-            playAlertSound(named: "Basso")
-            showScreenshotPermissionAlert(message: message)
-        }
-        // Non-permission errors (transient failures) — continue recording without context
-    }
-
-    private func isScreenCapturePermissionError(_ message: String) -> Bool {
-        let lowered = message.lowercased()
-        return lowered.contains("screen recording permission not granted")
-            || lowered.contains("requires screen recording permission")
-    }
-
-    private func showScreenshotPermissionAlert(message: String) {
-        let alert = NSAlert()
-        alert.messageText = "Screen Recording Permission Required"
-        alert.informativeText = "\(message)\n\n\(AppName.displayName) requires Screen Recording permission to capture screenshots for context-aware transcription.\n\nGo to System Settings > Privacy & Security > Screen Recording and enable \(AppName.displayName)."
-        alert.alertStyle = .critical
-        alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: "Dismiss")
-        alert.icon = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: nil)
-
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            openScreenCaptureSettings()
-        }
-    }
-
-    private func showScreenshotCaptureErrorAlert(message: String) {
-        let alert = NSAlert()
-        alert.messageText = "Screenshot Capture Failed"
-        alert.informativeText = "\(message)\n\nA screenshot is required for context-aware transcription. Recording has been stopped."
-        alert.alertStyle = .critical
-        alert.addButton(withTitle: "Dismiss")
-        alert.icon = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: nil)
-        _ = alert.runModal()
     }
 
     func toggleDebugOverlay() {
@@ -3451,62 +2635,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     private func clearPendingOverlayDismissToken() {
         pendingOverlayDismissToken = nil
-    }
-
-    @MainActor
-    private func showPostTranscriptionUpdateReminderIfNeeded() -> Bool {
-        if debugShowsUpdateReminderAfterDictation {
-            showDebugUpdateAvailableOverlay()
-            return true
-        }
-
-        let updateManager = UpdateManager.shared
-        guard updateManager.shouldShowPostTranscriptionReminder() else { return false }
-
-        let dismissToken = UUID()
-        pendingOverlayDismissToken = dismissToken
-        updateManager.markPostTranscriptionReminderShown()
-        overlayManager.showUpdateAvailable(version: updateManager.latestReleaseVersion)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + postTranscriptionUpdateReminderDuration) { [weak self] in
-            guard let self, self.pendingOverlayDismissToken == dismissToken else { return }
-            self.pendingOverlayDismissToken = nil
-            self.overlayManager.dismiss()
-        }
-
-        return true
-    }
-
-    @MainActor
-    func showDebugUpdateAvailableOverlay() {
-        let updateManager = UpdateManager.shared
-        let version = updateManager.latestReleaseVersion.isEmpty ? "9.9.9" : updateManager.latestReleaseVersion
-        let dismissToken = UUID()
-        if isDebugOverlayActive || debugOverlayTimer != nil {
-            stopDebugOverlay()
-        }
-        pendingOverlayDismissToken = dismissToken
-        overlayManager.showUpdateAvailable(version: version)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + postTranscriptionUpdateReminderDuration) { [weak self] in
-            guard let self, self.pendingOverlayDismissToken == dismissToken else { return }
-            self.pendingOverlayDismissToken = nil
-            self.overlayManager.dismiss()
-        }
-    }
-
-    @MainActor
-    private func handleUpdateOverlayPressed() {
-        clearPendingOverlayDismissToken()
-        overlayManager.dismiss()
-        selectedSettingsTab = .general
-        NotificationCenter.default.post(name: .showSettings, object: nil)
-
-        DispatchQueue.main.async {
-            if UpdateManager.shared.updateAvailable {
-                UpdateManager.shared.showUpdateAlert()
-            }
-        }
     }
 
     private func scheduleOverlayDismissAfterFailureIndicator(after delay: TimeInterval) {

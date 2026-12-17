@@ -8,7 +8,6 @@ enum PipelineHistoryRetryTests {
             PipelineHistoryItem(
                 id: id, timestamp: Date(timeIntervalSince1970: 1),
                 rawTranscript: text, postProcessedTranscript: text, postProcessingPrompt: nil,
-                contextSummary: "", contextScreenshotDataURL: nil, contextScreenshotStatus: "",
                 postProcessingStatus: status, debugStatus: "", customVocabulary: "",
                 audioFileName: "synthetic.wav"
             )

@@ -11,15 +11,12 @@ struct PipelineDebugPanelView: View {
             PipelineDebugContentView(
                 statusMessage: appState.debugStatusMessage,
                 postProcessingStatus: appState.lastPostProcessingStatus,
-                contextSummary: appState.lastContextSummary,
-                contextScreenshotStatus: appState.lastContextScreenshotStatus,
-                contextScreenshotDataURL: appState.lastContextScreenshotDataURL,
                 rawTranscript: appState.lastRawTranscript,
                 postProcessedTranscript: appState.lastPostProcessedTranscript,
                 postProcessingPrompt: appState.lastPostProcessingPrompt
             )
 
-            if appState.lastContextSummary.isEmpty && appState.lastRawTranscript.isEmpty {
+            if appState.lastRawTranscript.isEmpty {
                 Text("Run a dictation pass to populate debug output.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

@@ -1,104 +1,42 @@
 import Foundation
-import os.log
 
-private let transcriptionLog = OSLog(subsystem: "com.zachlatta.freeflow", category: "Transcription")
-
-struct ValidatedAPIConfiguration: Equatable, Sendable {
-    let apiKey: String
-    let baseURL: String
-    let transcriptionAPIURL: String
-    let transcriptionAPIKey: String
+enum OpenAIAPI {
+    static let base = URL(string: "https://api.openai.com/v1")!
+    static let chatCompletions = base.appendingPathComponent("chat/completions")
+    static let transcriptions = base.appendingPathComponent("audio/transcriptions")
 }
 
-enum APIConfigurationSaveFlow {
-    static let defaultBaseURL = "https://api.groq.com/openai/v1"
-
-    @MainActor
-    static func validateAndApply(
-        apiKey: String,
-        baseURL: String,
-        transcriptionAPIURL: String,
-        transcriptionAPIKey: String,
-        validator: @escaping @Sendable (String, String) async -> Bool = { key, url in
-            await TranscriptionService.validateAPIKey(key, baseURL: url)
-        },
-        apply: (ValidatedAPIConfiguration) -> Void
-    ) async -> Bool {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedBaseURL = trimmedBaseURL.isEmpty ? defaultBaseURL : trimmedBaseURL
-        let trimmedTranscriptionURL = transcriptionAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedTranscriptionKey = transcriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveTranscriptionURL = trimmedTranscriptionURL.isEmpty ? resolvedBaseURL : trimmedTranscriptionURL
-        let effectiveTranscriptionKey = trimmedTranscriptionKey.isEmpty ? key : trimmedTranscriptionKey
-        guard await validator(key, resolvedBaseURL) else { return false }
-        if effectiveTranscriptionURL != resolvedBaseURL || effectiveTranscriptionKey != key {
-            guard await validator(effectiveTranscriptionKey, effectiveTranscriptionURL) else { return false }
-        }
-        apply(ValidatedAPIConfiguration(
-            apiKey: key,
-            baseURL: resolvedBaseURL,
-            transcriptionAPIURL: trimmedTranscriptionURL,
-            transcriptionAPIKey: trimmedTranscriptionKey
-        ))
-        return true
-    }
-}
-
-class TranscriptionService {
-    private static let modelsSupportingVerboseJSON: Set<String> = [
-        // OpenAI's Whisper model supports segment metadata. The newer
-        // gpt-4o-transcribe family only supports the plain JSON format.
-        "whisper-1",
-        // Groq's hosted Whisper models support verbose_json and expose the
-        // segment metadata used by the hallucination filter below.
-        "whisper-large-v3",
-        "whisper-large-v3-turbo"
-    ]
-
+final class TranscriptionService {
+    typealias Upload = @Sendable (URLRequest, Data) async throws -> (Data, URLResponse)
+    private let upload: Upload
     private let apiKey: String
-    private let baseURL: URL
-    private let transcriptionModel: String
     private let language: String?
-    private var transcriptionResponseFormat: String {
-        Self.responseFormat(forModel: transcriptionModel)
-    }
     private var transcriptionTimeoutSeconds: TimeInterval {
         ConfiguredTimeout.seconds(forKey: "transcription_timeout_seconds", defaultSeconds: 20)
     }
 
     init(
         apiKey: String,
-        baseURL: String = "https://api.groq.com/openai/v1",
-        transcriptionModel: String = "whisper-large-v3",
-        language: String? = nil
+        language: String? = nil,
+        upload: @escaping Upload = { try await LLMAPITransport.upload(for: $0, from: $1) }
     ) throws {
+        guard !apiKey.isEmpty else { throw TranscriptionError.transcriptionFailed("Add an OpenAI API key in Settings.") }
         self.apiKey = apiKey
-        self.baseURL = try Self.normalizedBaseURL(from: baseURL)
-        let trimmedModel = transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.transcriptionModel = trimmedModel.isEmpty ? "whisper-large-v3" : trimmedModel
+        self.upload = upload
         let trimmedLanguage = language?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.language = (trimmedLanguage?.isEmpty == false) ? trimmedLanguage : nil
     }
 
-    static func responseFormat(forModel model: String) -> String {
-        let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return modelsSupportingVerboseJSON.contains(normalizedModel) ? "verbose_json" : "json"
-    }
-
-    // Validate API key by hitting a lightweight endpoint
     static func validateAPIKey(
         _ key: String,
-        baseURL: String = "https://api.groq.com/openai/v1",
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
             try await LLMAPITransport.data(for: request)
         }
     ) async -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        guard let baseURL = try? normalizedBaseURL(from: baseURL) else { return false }
 
-        var request = URLRequest(url: baseURL.appendingPathComponent("models"))
+        var request = URLRequest(url: OpenAIAPI.base.appendingPathComponent("models"))
         request.timeoutInterval = 10
         request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
 
@@ -111,7 +49,7 @@ class TranscriptionService {
         }
     }
 
-    // Upload audio file, submit for transcription, poll until done, return text
+    // Bound the entire upload and response time, including cancellation.
     func transcribe(fileURL: URL) async throws -> String {
         guard !Task.isCancelled else {
             throw CancellationError()
@@ -158,14 +96,7 @@ class TranscriptionService {
 
     // Send audio file for transcription and return text
     private func transcribeAudio(fileURL: URL) async throws -> String {
-        return try await transcribeAudioWithURLSession(fileURL: fileURL)
-    }
-
-    private func transcribeAudioWithURLSession(fileURL: URL) async throws -> String {
-        let url = baseURL
-            .appendingPathComponent("audio")
-            .appendingPathComponent("transcriptions")
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: OpenAIAPI.transcriptions)
         request.httpMethod = "POST"
         request.timeoutInterval = transcriptionTimeoutSeconds
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -175,56 +106,25 @@ class TranscriptionService {
         let audioData = try Data(contentsOf: fileURL)
         let body = makeMultipartBody(
             audioData: audioData,
-            fileName: fileURL.lastPathComponent,
-            model: transcriptionModel,
-            responseFormat: transcriptionResponseFormat,
+            fileName: "audio." + fileURL.pathExtension,
             language: language,
             boundary: boundary
         )
 
-        do {
-            let (data, response) = try await LLMAPITransport.upload(for: request, from: body)
-            return try validateTranscriptionResponse(data: data, response: response, fileURL: fileURL)
-        } catch {
-            let nsError = error as NSError
-            os_log(
-                .error,
-                log: transcriptionLog,
-                "URLSession upload failed for %{public}@ (bytes=%{public}lld): domain=%{public}@ code=%ld desc=%{public}@",
-                fileURL.lastPathComponent,
-                fileSizeBytes(for: fileURL),
-                nsError.domain,
-                nsError.code,
-                error.localizedDescription
-            )
-            throw error
-        }
-    }
-
-    private func validateTranscriptionResponse(data: Data, response: URLResponse, fileURL: URL) throws -> String {
+        let (data, response) = try await upload(request, body)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw TranscriptionError.submissionFailed("No response from server")
         }
 
         guard httpResponse.statusCode == 200 else {
-            let responseBody = String(data: data, encoding: .utf8) ?? ""
-            os_log(
-                .error,
-                log: transcriptionLog,
-                "URLSession upload returned HTTP %ld for %{public}@ (bytes=%{public}lld) body=%{public}@",
-                httpResponse.statusCode,
-                fileURL.lastPathComponent,
-                fileSizeBytes(for: fileURL),
-                responseBody
-            )
             throw TranscriptionError.submissionFailed(Self.friendlyHTTPMessage(
-                status: httpResponse.statusCode,
-                host: baseURL.host
+                status: httpResponse.statusCode
             ))
         }
 
         return try parseTranscript(from: data)
     }
+
     private func audioContentType(for fileName: String) -> String {
         if fileName.lowercased().hasSuffix(".wav") {
             return "audio/wav"
@@ -238,16 +138,9 @@ class TranscriptionService {
         return "audio/mp4"
     }
 
-    private func fileSizeBytes(for fileURL: URL) -> Int64 {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-        return (attributes?[.size] as? NSNumber)?.int64Value ?? -1
-    }
-
     private func makeMultipartBody(
         audioData: Data,
         fileName: String,
-        model: String,
-        responseFormat: String,
         language: String?,
         boundary: String
     ) -> Data {
@@ -259,15 +152,15 @@ class TranscriptionService {
 
         append("--\(boundary)\r\n")
         append("Content-Disposition: form-data; name=\"model\"\r\n\r\n")
-        append("\(model)\r\n")
+        append("gpt-transcribe\r\n")
 
         append("--\(boundary)\r\n")
         append("Content-Disposition: form-data; name=\"response_format\"\r\n\r\n")
-        append("\(responseFormat)\r\n")
+        append("json\r\n")
 
         if let language, !language.isEmpty {
             append("--\(boundary)\r\n")
-            append("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
+            append("Content-Disposition: form-data; name=\"languages[]\"\r\n\r\n")
             append("\(language)\r\n")
         }
 
@@ -281,28 +174,24 @@ class TranscriptionService {
         return body
     }
 
-    /// Map a non-200 HTTP status into a one-line user-readable message.
-    /// Used for transcription submission failures so the menu bar shows
-    /// "Invalid API key for api.openai.com" instead of raw JSON.
-    static func friendlyHTTPMessage(status: Int, host: String?) -> String {
-        let provider = host ?? "the provider"
+    static func friendlyHTTPMessage(status: Int) -> String {
         switch status {
         case 401:
-            return "Invalid API key for \(provider). Open Settings to fix it."
+            return "Invalid API key for OpenAI. Open Settings to fix it."
         case 403:
-            return "Key lacks permission for this endpoint at \(provider) (HTTP 403). Check the key's scopes."
+            return "Key lacks permission for this endpoint at OpenAI (HTTP 403). Check the key's scopes."
         case 404:
-            return "Endpoint not found at \(provider) (HTTP 404). Base URL is likely wrong for this provider."
+            return "OpenAI transcription model unavailable (HTTP 404)."
         case 413:
-            return "Audio file too large for \(provider) (HTTP 413). Try a shorter recording."
+            return "Audio file too large for OpenAI (HTTP 413). Try a shorter recording."
         case 400:
-            return "Provider rejected the request (HTTP 400). Check your model name and Base URL in Settings."
+            return "OpenAI rejected the recording (HTTP 400)."
         case 429:
-            return "Rate limit reached at \(provider) (HTTP 429). Wait a moment and try again."
+            return "Rate limit reached at OpenAI (HTTP 429). Wait a moment and try again."
         case 500..<600:
-            return "Provider error at \(provider) (HTTP \(status)). Try again in a moment."
+            return "Server error at OpenAI (HTTP \(status)). Try again in a moment."
         default:
-            return "Request failed at \(provider) (HTTP \(status))."
+            return "Request failed at OpenAI (HTTP \(status))."
         }
     }
 
@@ -316,68 +205,28 @@ class TranscriptionService {
         return error
     }
 
-    private static func normalizedBaseURL(from baseURL: String) throws -> URL {
-        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw TranscriptionError.invalidBaseURL("Provider URL is empty.")
-        }
-
-        guard var components = URLComponents(string: trimmed) else {
-            throw TranscriptionError.invalidBaseURL("Provider URL is malformed.")
-        }
-
-        guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            throw TranscriptionError.invalidBaseURL("Provider URL must use http or https.")
-        }
-
-        guard let host = components.host, !host.isEmpty else {
-            throw TranscriptionError.invalidBaseURL("Provider URL must include a host.")
-        }
-
-        components.scheme = scheme
-        if components.path == "/" {
-            components.path = ""
-        } else {
-            components.path = components.path.replacingOccurrences(
-                of: "/+$",
-                with: "",
-                options: .regularExpression
-            )
-        }
-
-        guard let normalizedURL = components.url else {
-            throw TranscriptionError.invalidBaseURL("Provider URL is malformed.")
-        }
-
-        return normalizedURL
-    }
-
     private func parseTranscript(from data: Data) throws -> String {
         do {
             return try TranscriptionResponseParser.parse(data)
         } catch TranscriptionResponseParsingError.invalidResponse {
-            throw TranscriptionError.pollFailed("Invalid response")
+            throw TranscriptionError.transcriptionFailed("Invalid response from OpenAI")
         }
     }
 }
 
 enum TranscriptionError: LocalizedError {
-    case invalidBaseURL(String)
     case uploadFailed(String)
     case submissionFailed(String)
     case transcriptionFailed(String)
     case transcriptionTimedOut(TimeInterval)
-    case pollFailed(String)
     case audioPreparationFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .invalidBaseURL(let msg): return "Invalid provider URL: \(msg)"
         case .uploadFailed(let msg): return "Upload failed: \(msg)"
         case .submissionFailed(let msg): return "Submission failed: \(msg)"
         case .transcriptionTimedOut(let seconds): return "Transcription timed out after \(Int(seconds))s"
         case .transcriptionFailed(let msg): return "Transcription failed: \(msg)"
-        case .pollFailed(let msg): return "Polling failed: \(msg)"
         case .audioPreparationFailed(let msg): return "Audio preparation failed: \(msg)"
         }
     }
@@ -439,15 +288,5 @@ private final class TranscriptionTimeoutRaceState {
 
     func cancel() {
         finish(.failure(CancellationError()))
-    }
-}
-
-private struct PreparedUploadAudio {
-    let fileURL: URL
-    let deleteOnCleanup: Bool
-
-    func cleanup() {
-        guard deleteOnCleanup else { return }
-        try? FileManager.default.removeItem(at: fileURL)
     }
 }

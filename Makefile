@@ -12,38 +12,29 @@ APP_EXECUTABLE_TARGET := $(subst $(space),\ ,$(APP_EXECUTABLE))
 
 SOURCES = $(shell find Sources -name '*.swift' -type f | LC_ALL=C sort)
 TEST_RUNNER = $(BUILD_DIR)/FreeFlowTests
-TEST_CONTEXT_HARNESS = $(BUILD_DIR)/ContextCaptureHarness.swift
 TEST_DISPATCH_HARNESS = $(BUILD_DIR)/AppTextInsertionDispatchHarness.swift
 TEST_PRODUCTION_SOURCES = \
 	Sources/APIConfigurationDraft.swift \
-	Sources/AppContextService.swift \
 	Sources/AppName.swift \
 	Sources/KeychainStorage.swift \
 	Sources/AppTextInsertionCore.swift \
 	Sources/AppTextInsertionTarget.swift \
 	Sources/ConfiguredTimeout.swift \
-	Sources/ContextInferenceFailure.swift \
 	Sources/LazyAccessibilityActivation.swift \
 	Sources/LLMAPITransport.swift \
 	Sources/LLMCooldownManager.swift \
-	Sources/ModelConfiguration.swift \
 	Sources/OriginalFieldInsertionPreference.swift \
 	Sources/PipelineHistoryItem.swift \
 	Sources/PipelineHistoryRetry.swift \
 	Sources/PipelineHistoryStore.swift \
 	Sources/PostProcessingService.swift \
-	Sources/RealtimeFinalizationAwaiter.swift \
-	Sources/RealtimeTranscriptFallback.swift \
-	Sources/RealtimeTranscriptionService.swift \
 	Sources/RecordingCaptureTiming.swift \
 	Sources/RecordingTimerPreference.swift \
 	Sources/SetupWindowLayout.swift \
 	Sources/ShortcutCleanupPreference.swift \
 	Sources/TranscriptionErrorPresentationCore.swift \
 	Sources/TranscriptTextCore.swift \
-	Sources/TemperatureCapabilityCache.swift \
 	Sources/TranscriptionService.swift \
-	Sources/UpdateManager.swift \
 	Sources/WaveformAmplitude.swift \
 	Sources/ShortcutCore/DictationShortcutSessionController.swift \
 	Sources/ShortcutCore/ShortcutMatcher.swift \
@@ -119,15 +110,11 @@ typecheck:
 		-target $(ARCH)-apple-macosx13.0 \
 		$(SOURCES)
 
-$(TEST_CONTEXT_HARNESS): Sources/AppState.swift Sources/SettingsView.swift Tests/generate-context-capture-harness.rb
-	@mkdir -p "$(BUILD_DIR)"
-	ruby Tests/generate-context-capture-harness.rb $< Sources/SettingsView.swift "$@"
-
 $(TEST_DISPATCH_HARNESS): Sources/AppState.swift Tests/generate-insertion-dispatch-harness.rb
 	@mkdir -p "$(BUILD_DIR)"
 	ruby Tests/generate-insertion-dispatch-harness.rb $< "$@"
 
-test: $(TEST_CONTEXT_HARNESS) $(TEST_DISPATCH_HARNESS)
+test: $(TEST_DISPATCH_HARNESS)
 	@mkdir -p "$(BUILD_DIR)"
 	swiftc \
 		-parse-as-library \
@@ -137,7 +124,6 @@ test: $(TEST_CONTEXT_HARNESS) $(TEST_DISPATCH_HARNESS)
 		-target $(ARCH)-apple-macosx13.0 \
 		$(TEST_PRODUCTION_SOURCES) \
 		$(TEST_SOURCES) \
-		"$(TEST_CONTEXT_HARNESS)" \
 		"$(TEST_DISPATCH_HARNESS)"
 	@$(TEST_RUNNER)
 

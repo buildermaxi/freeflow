@@ -4,8 +4,11 @@ import CoreData
 final class PipelineHistoryStore {
     private let container: NSPersistentContainer
     private let isStoreLoaded: Bool
+    private(set) var legacyCleanupFailed = false
 
-    init(inMemory: Bool = false) {
+    var viewContext: NSManagedObjectContext { container.viewContext }
+
+    init(inMemory: Bool = false, storeURL customURL: URL? = nil) {
         let model = Self.makeModel()
         container = NSPersistentContainer(name: "PipelineHistory", managedObjectModel: model)
 
@@ -17,8 +20,8 @@ final class PipelineHistoryStore {
             return
         }
 
-        var storeURL: URL?
-        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+        var storeURL = customURL
+        if storeURL == nil, let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             let appName = AppName.displayName
             let baseURL = appSupport.appendingPathComponent(appName, isDirectory: true)
             try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)
@@ -38,7 +41,7 @@ final class PipelineHistoryStore {
             isStoreLoaded = true
         } else {
             if let storeURL {
-                print("[PipelineHistoryStore] Failed to load persistent store at \(storeURL.path). Attempting recovery.")
+                print("[PipelineHistoryStore] Failed to load persistent store. Attempting recovery.")
                 Self.destroySQLiteStoreFiles(at: storeURL)
 
                 // Clear any partially loaded stores and reset descriptions before retrying.
@@ -65,6 +68,34 @@ final class PipelineHistoryStore {
                 description.type = NSInMemoryStoreType
                 container.persistentStoreDescriptions = [description]
                 isStoreLoaded = Self.loadPersistentStoresSynchronously(container: container) == nil
+            }
+        }
+        if isStoreLoaded { removeLegacyContext() }
+    }
+
+    // Keep the original programmatic Core Data schema so opening an existing
+    // store never triggers destructive recovery. Clear obsolete data in place.
+    private func removeLegacyContext() {
+        container.viewContext.performAndWait {
+            let request = pipelineHistoryRequest()
+            do {
+                for entry in try container.viewContext.fetch(request) where entry.hasLegacyContext {
+                    entry.contextSummary = ""
+                    entry.contextScreenshotStatus = ""
+                    entry.contextScreenshotDataURL = nil
+                    entry.contextAppName = nil
+                    entry.contextBundleIdentifier = nil
+                    entry.contextWindowTitle = nil
+                    entry.contextPrompt = nil
+                    entry.contextSystemPrompt = nil
+                    entry.capturedSelection = nil
+                    // Older assembled prompts can contain window information.
+                    entry.postProcessingPrompt = nil
+                }
+                try saveContext()
+            } catch {
+                legacyCleanupFailed = true
+                container.viewContext.rollback()
             }
         }
     }
@@ -115,17 +146,12 @@ final class PipelineHistoryStore {
                 guard let entity = try container.viewContext.fetch(request).first else { return }
                 entity.intent = item.intent.rawValue
                 entity.selectedText = item.selectedText
-                entity.capturedSelection = item.capturedSelection
                 entity.rawTranscript = item.rawTranscript
                 entity.postProcessedTranscript = item.postProcessedTranscript
                 entity.postProcessingPrompt = item.postProcessingPrompt
                 entity.systemPrompt = item.systemPrompt
-                entity.contextSystemPrompt = item.contextSystemPrompt
                 entity.postProcessingStatus = item.postProcessingStatus
                 entity.debugStatus = item.debugStatus
-                entity.contextAppName = item.contextAppName
-                entity.contextBundleIdentifier = item.contextBundleIdentifier
-                entity.contextWindowTitle = item.contextWindowTitle
                 try saveContext()
                 updated = true
             } catch {
@@ -219,24 +245,17 @@ final class PipelineHistoryStore {
                 entity.id = item.id
                 entity.intent = item.intent.rawValue
                 entity.selectedText = item.selectedText
-                entity.capturedSelection = item.capturedSelection
                 entity.timestamp = item.timestamp
                 entity.rawTranscript = item.rawTranscript
                 entity.postProcessedTranscript = item.postProcessedTranscript
                 entity.postProcessingPrompt = item.postProcessingPrompt
                 entity.systemPrompt = item.systemPrompt
-                entity.contextSummary = item.contextSummary
-                entity.contextSystemPrompt = item.contextSystemPrompt
-                entity.contextPrompt = item.contextPrompt
-                entity.contextScreenshotDataURL = item.contextScreenshotDataURL
-                entity.contextScreenshotStatus = item.contextScreenshotStatus
+                entity.contextSummary = ""
+                entity.contextScreenshotStatus = ""
                 entity.postProcessingStatus = item.postProcessingStatus
                 entity.debugStatus = item.debugStatus
                 entity.customVocabulary = item.customVocabulary
                 entity.audioFileName = item.audioFileName
-                entity.contextAppName = item.contextAppName
-                entity.contextBundleIdentifier = item.contextBundleIdentifier
-                entity.contextWindowTitle = item.contextWindowTitle
                 try saveContext()
             } catch {
                 thrownError = error
@@ -296,25 +315,17 @@ final class PipelineHistoryStore {
         PipelineHistoryItem(
             intent: PipelineHistoryItemIntent(rawValue: entity.intent ?? "") ?? .dictation,
             selectedText: entity.selectedText,
-            capturedSelection: entity.capturedSelection,
             id: entity.id,
             timestamp: entity.timestamp ?? Date(),
             rawTranscript: entity.rawTranscript ?? "",
             postProcessedTranscript: entity.postProcessedTranscript ?? "",
-            postProcessingPrompt: entity.postProcessingPrompt,
+            // Never expose legacy assembled prompts, even if cleanup rolled back.
+            postProcessingPrompt: entity.hasLegacyContext ? nil : entity.postProcessingPrompt,
             systemPrompt: entity.systemPrompt,
-            contextSummary: entity.contextSummary ?? "",
-            contextSystemPrompt: entity.contextSystemPrompt,
-            contextPrompt: entity.contextPrompt,
-            contextScreenshotDataURL: entity.contextScreenshotDataURL,
-            contextScreenshotStatus: entity.contextScreenshotStatus ?? "available (image)",
             postProcessingStatus: entity.postProcessingStatus ?? "",
             debugStatus: entity.debugStatus ?? "",
             customVocabulary: entity.customVocabulary ?? "",
-            audioFileName: entity.audioFileName,
-            contextAppName: entity.contextAppName,
-            contextBundleIdentifier: entity.contextBundleIdentifier,
-            contextWindowTitle: entity.contextWindowTitle
+            audioFileName: entity.audioFileName
         )
     }
 
@@ -370,6 +381,13 @@ final class PipelineHistoryStore {
 
 @objc(PipelineHistoryEntry)
 final class PipelineHistoryEntry: NSManagedObject {
+    var hasLegacyContext: Bool {
+        contextScreenshotDataURL != nil || !(contextScreenshotStatus ?? "").isEmpty
+            || !(contextSummary ?? "").isEmpty || contextPrompt != nil || contextSystemPrompt != nil
+            || capturedSelection != nil || contextAppName != nil || contextBundleIdentifier != nil
+            || contextWindowTitle != nil
+    }
+
     @NSManaged var id: UUID
     @NSManaged var intent: String?
     @NSManaged var selectedText: String?

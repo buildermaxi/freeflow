@@ -14,23 +14,9 @@ enum SetupWindowLayoutTests {
         TestSupport.expectEqual(SetupWindowLayout.contentHeight(forVisibleScreenHeight: 0), 680)
         TestSupport.expectEqual(SetupWindowLayout.contentHeight(forVisibleScreenHeight: .infinity), 680)
 
-        // The provider sheet must fit inside the onboarding window.
-        TestSupport.expect(
-            SetupWindowLayout.providerSheetWidth < SetupWindowLayout.contentWidth,
-            "Provider sheet must be narrower than the onboarding window"
-        )
-        TestSupport.expectEqual(SetupWindowLayout.providerSheetHeight(forParentContentHeight: 680), 520)
-        TestSupport.expectEqual(SetupWindowLayout.providerSheetHeight(forParentContentHeight: 500), 420)
-        TestSupport.expectEqual(SetupWindowLayout.providerSheetHeight(forParentContentHeight: 100), SetupWindowLayout.providerSheetMinimumHeight)
-
         for visible in stride(from: CGFloat(500), through: 1_200, by: 10) {
             let window = SetupWindowLayout.contentHeight(forVisibleScreenHeight: visible)
             TestSupport.expect(window <= visible, "Onboarding window must fit a \(visible)pt screen")
-            let sheet = SetupWindowLayout.providerSheetHeight(forParentContentHeight: window)
-            TestSupport.expect(
-                sheet + SetupWindowLayout.providerSheetVerticalAllowance <= window,
-                "Provider sheet must fit inside a \(window)pt onboarding window"
-            )
         }
     }
 }
