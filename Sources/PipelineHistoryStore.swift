@@ -6,7 +6,9 @@ final class PipelineHistoryStore {
     private let isStoreLoaded: Bool
     private(set) var legacyCleanupFailed = false
 
-    init(inMemory: Bool = false) {
+    var viewContext: NSManagedObjectContext { container.viewContext }
+
+    init(inMemory: Bool = false, storeURL customURL: URL? = nil) {
         let model = Self.makeModel()
         container = NSPersistentContainer(name: "PipelineHistory", managedObjectModel: model)
 
@@ -18,8 +20,8 @@ final class PipelineHistoryStore {
             return
         }
 
-        var storeURL: URL?
-        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+        var storeURL = customURL
+        if storeURL == nil, let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             let appName = AppName.displayName
             let baseURL = appSupport.appendingPathComponent(appName, isDirectory: true)
             try? FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: true)

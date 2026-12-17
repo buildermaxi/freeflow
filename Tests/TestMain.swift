@@ -8,6 +8,7 @@ struct FreeFlowTests {
         ConfiguredTimeoutTests.run()
         RecordingCaptureTimingTests.run()
         RecordingTimerPreferenceTests.run()
+        PipelineHistoryMigrationTests.run()
         PipelineHistoryRetryTests.run()
         SetupWindowLayoutTests.run()
         ShortcutCleanupPreferenceTests.run()
