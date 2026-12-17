@@ -22,7 +22,11 @@ enum TranscriptionServiceTests {
                 let body = String(decoding: data, as: UTF8.self)
                 TestSupport.expect(body.contains("name=\"model\"\r\n\r\ngpt-transcribe\r\n"), "Send gpt-transcribe")
                 TestSupport.expect(body.contains("name=\"response_format\"\r\n\r\njson\r\n"), "Request JSON")
-                TestSupport.expectEqual(body.contains("name=\"language\""), language != nil)
+                TestSupport.expect(!body.contains("name=\"language\""), "gpt-transcribe rejects the legacy language field")
+                TestSupport.expectEqual(body.contains("name=\"languages[]\""), language != nil)
+                if let language {
+                    TestSupport.expect(body.contains("name=\"languages[]\"\r\n\r\n\(language)\r\n"), "Send the chosen language code")
+                }
                 TestSupport.expect(body.contains("audio/wav\r\n\r\nsynthetic bytes"), "Upload audio")
                 TestSupport.expect(!body.contains(url.lastPathComponent), "Keep local file names private")
                 let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!

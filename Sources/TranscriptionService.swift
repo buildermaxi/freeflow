@@ -160,7 +160,7 @@ final class TranscriptionService {
 
         if let language, !language.isEmpty {
             append("--\(boundary)\r\n")
-            append("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
+            append("Content-Disposition: form-data; name=\"languages[]\"\r\n\r\n")
             append("\(language)\r\n")
         }
 
