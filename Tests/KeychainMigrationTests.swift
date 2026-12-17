@@ -43,7 +43,15 @@ enum KeychainMigrationTests {
         try! truncated.write(to: file)
         let recovered = try? KeychainStorage.migrate(from: file, read: { items[$0] }, write: { items[$0] = $1 })
         TestSupport.expectEqual(recovered?.key, "synthetic-openai")
-        TestSupport.expectEqual(recovered?.unreadableFile, true)
+        TestSupport.expect(recovered?.warning != nil, "A damaged file needs a warning")
+        TestSupport.expectEqual(try? Data(contentsOf: file), truncated)
+
+        func save(_ value: String) throws -> KeychainStorage.LoadResult {
+            try KeychainStorage.migrate(from: file, saving: value, read: { items[$0] }, write: { items[$0] = $1 })
+        }
+        let saved = try! save("replacement")
+        TestSupport.expectEqual(saved.key, "replacement")
+        TestSupport.expect(saved.warning != nil, "Keep warning about unreadable legacy credentials")
         TestSupport.expectEqual(try? Data(contentsOf: file), truncated)
 
         let original = try! JSONEncoder().encode(single)
@@ -58,5 +66,36 @@ enum KeychainMigrationTests {
                 TestSupport.expectEqual(try? Data(contentsOf: file), original)
             }
         }
+
+        // The user denies access on startup, then unlocks Keychain and saves
+        // a different key without restarting. The new choice takes precedence.
+        items = [:]
+        do {
+            _ = try KeychainStorage.migrate(from: file, read: { _ in
+                throw CocoaError(.fileReadNoPermission)
+            }, write: { _, _ in fatalError("Locked Keychain must not be written") })
+            fatalError("Denied Keychain access must fail")
+        } catch {
+            TestSupport.expectEqual(try? Data(contentsOf: file), original)
+        }
+        let unlocked = try! save("replacement")
+        TestSupport.expectEqual(unlocked.key, "replacement")
+        TestSupport.expectEqual(unlocked.warning, nil)
+        TestSupport.expectEqual(items["openai_api_key"], "replacement")
+        TestSupport.expectEqual(items["legacy_primary"], "synthetic-openai")
+        TestSupport.expect(!FileManager.default.fileExists(atPath: file.path), "Retry migration after unlock")
+
+        // Archiving can fail independently of a successful active-key write.
+        try! original.write(to: file)
+        let partial = try! KeychainStorage.migrate(from: file, saving: "new", read: { items[$0] }, write: { name, value in
+            guard name == "openai_api_key" else { throw CocoaError(.fileWriteNoPermission) }
+            items[name] = value
+        })
+        TestSupport.expectEqual(partial.key, "new")
+        TestSupport.expect(partial.warning != nil, "Surface pending archive cleanup")
+        TestSupport.expectEqual(try? Data(contentsOf: file), original)
+        let retried = try! save("new")
+        TestSupport.expectEqual(retried.warning, nil)
+        TestSupport.expect(!FileManager.default.fileExists(atPath: file.path), "Clear pending credentials on retry")
     }
 }

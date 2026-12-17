@@ -14,21 +14,41 @@ enum KeychainStorage {
         try migrate(from: legacyFile, read: read, write: write)
     }
 
-    static func save(_ value: String) throws {
-        try write(account, value)
+    static func save(_ value: String) throws -> LoadResult {
+        try migrate(from: legacyFile, saving: value, read: read, write: write)
     }
 
     struct LoadResult {
         let key: String?
-        var unreadableFile = false
+        var warning: String?
     }
 
     static func migrate(
         from file: URL,
+        saving newKey: String? = nil,
         read: (String) throws -> String?,
         write: (String, String) throws -> Void
     ) throws -> LoadResult {
+        if let newKey { try write(account, newKey) }
         let existing = try read(account)
+        if let newKey, existing != newKey { throw StorageError.verificationFailed }
+
+        do {
+            return try migrateFile(file, existing: existing, read: read, write: write)
+        } catch {
+            // The active key is already in Keychain. Report the separate cleanup
+            // failure without reverting the UI to a different credential.
+            guard let existing else { throw error }
+            return LoadResult(key: existing, warning: "The old .settings file may still contain credentials. Check Keychain access and disk space, then save again.")
+        }
+    }
+
+    private static func migrateFile(
+        _ file: URL,
+        existing: String?,
+        read: (String) throws -> String?,
+        write: (String, String) throws -> Void
+    ) throws -> LoadResult {
         let original: [String: String]
         do {
             original = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
@@ -36,7 +56,7 @@ enum KeychainStorage {
             return LoadResult(key: existing)
         } catch {
             // A damaged legacy file is never authoritative over Keychain.
-            return LoadResult(key: existing, unreadableFile: true)
+            return LoadResult(key: existing, warning: "The old .settings file is unreadable and may still contain credentials. New keys are saved in Keychain.")
         }
         var settings = original
         func field(_ key: String) -> String {

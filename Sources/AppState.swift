@@ -268,7 +268,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     var apiKey: String { committedAPIConfiguration.apiKey }
-    private(set) var credentialWarning: String?
+    @Published private(set) var credentialWarning: String?
 
     // Publish only after the complete configuration transaction has persisted.
     @Published private(set) var committedAPIConfiguration: ValidatedAPIConfiguration
@@ -549,9 +549,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         do {
             let credentials = try KeychainStorage.load()
             apiKey = credentials.key ?? ""
-            if credentials.unreadableFile {
-                loadError = "The old .settings file is unreadable and may still contain credentials. New keys are saved in Keychain."
-            }
+            loadError = credentials.warning
         } catch {
             apiKey = ""
             loadError = "Could not access Keychain or migrate legacy credentials. Check Keychain access and restart FreeFlow."
@@ -728,7 +726,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     func updateAPIConfiguration(_ configuration: ValidatedAPIConfiguration) throws {
-        try KeychainStorage.save(configuration.apiKey)
+        let result = try KeychainStorage.save(configuration.apiKey)
+        credentialWarning = result.warning
         committedAPIConfiguration = configuration
     }
 
