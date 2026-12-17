@@ -11,7 +11,7 @@ FreeFlow is a macOS app built with Swift and the macOS SDK. To build and test lo
 - A Mac running macOS 13.0 or later
 - Xcode Command Line Tools (`xcode-select --install`)
 - Producing disk images additionally requires Homebrew's `create-dmg` and `fileicon` packages.
-- A free [Groq API key](https://groq.com/) (or another OpenAI-compatible provider) to exercise end-to-end dictation
+- An [OpenAI API key](https://platform.openai.com/api-keys) to exercise end-to-end dictation
 
 ## Getting the Source
 

@@ -2,74 +2,46 @@ import Foundation
 
 enum KeychainMigrationTests {
     static func run() {
-        let files = FileManager.default
-        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? files.removeItem(at: directory) }
-
-        let url = directory.appendingPathComponent(".settings")
-        let account = AppSettingsStorage.legacyAccount
-        let value = "synthetic-value"
-        var source: String? = value
-        var reads = 0
-        func migrate() {
-            AppSettingsStorage.migrateFromKeychainIfNeeded(
-                account: account, to: url,
-                readKeychain: { key in
-                    TestSupport.expectEqual(key, account)
-                    reads += 1
-                    return source
-                },
-                deleteKeychain: { key in
-                    TestSupport.expectEqual(key, account)
-                    source = nil
-                }
-            )
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var items: [String: String] = [:]
+        func migrate(_ settings: [String: String]) -> String? {
+            try! JSONEncoder().encode(settings).write(to: file)
+            return try! KeychainStorage.migrate(from: file, read: { items[$0] }, write: { items[$0] = $1 })
         }
 
-        // A regular file in place of the parent directory reliably fails even as root.
-        do {
-            try Data().write(to: directory)
-            migrate()
-            TestSupport.expectEqual(source, value)
-            TestSupport.expectEqual(reads, 1)
+        let primary = ["groq_api_key": "synthetic-primary"]
+        TestSupport.expectEqual(migrate(primary), nil)
+        TestSupport.expectEqual(items["legacy_primary"], "synthetic-primary")
+        TestSupport.expect(!FileManager.default.fileExists(atPath: file.path), "Remove the file after verified migration")
 
-            try files.removeItem(at: directory)
-            try files.createDirectory(at: directory, withIntermediateDirectories: false)
-            AppSettingsStorage.migrateFromKeychainIfNeeded(
-                account: "other-setting", to: url,
-                readKeychain: { _ in fatalError("Unrelated load consulted Keychain") },
-                deleteKeychain: { _ in fatalError("Unrelated load deleted a legacy value") }
-            )
-            AppSettingsStorage.set("other", account: "other-setting", in: url)
-            migrate()
-            TestSupport.expect(source == nil, "Successful migration should remove the old value")
-            let settings = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
-            TestSupport.expectEqual(settings[account], value)
-            let attributes = try files.attributesOfItem(atPath: url.path)
-            TestSupport.expectEqual(attributes[.posixPermissions] as? Int, 0o600)
+        let openAI = "https://api.openai.com/v1"
+        for url in ["http://api.openai.com/v1", "https://api.openai.com.invalid/v1", openAI + "/proxy"] {
+            TestSupport.expectEqual(migrate(["api_base_url": url, "groq_api_key": "other"]), nil)
+        }
+        let split = [
+            "groq_api_key": "other", "transcription_api_url": openAI + "/",
+            "transcription_api_key": "synthetic-transcription", "unrelated": "keep"
+        ]
+        TestSupport.expectEqual(migrate(split), "synthetic-transcription")
+        let remainder = try! JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        TestSupport.expectEqual(remainder, ["unrelated": "keep"])
+        let single = ["groq_api_key": "synthetic-openai", "api_base_url": openAI]
+        TestSupport.expectEqual(migrate(single), "synthetic-transcription")
+        items = [:]
+        TestSupport.expectEqual(migrate(single), "synthetic-openai")
 
-            migrate()
-            TestSupport.expectEqual(reads, 2)
-            TestSupport.expectEqual(settings["other-setting"], "other")
-
-            // No marker after a failed transfer. A later explicit choice must win on relaunch.
-            for replacement in ["replacement", nil] as [String?] {
-                try files.removeItem(at: url)
-                source = value
-                AppSettingsStorage.set(replacement, account: account, in: url)
-                migrate()
-                let saved = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
-                TestSupport.expectEqual(saved[account], replacement)
-                TestSupport.expectEqual(reads, 2)
-                TestSupport.expectEqual(source, value)
+        let original = try! JSONEncoder().encode(single)
+        try! original.write(to: file)
+        for failWrite in [true, false] {
+            do {
+                _ = try KeychainStorage.migrate(from: file, read: { _ in nil }, write: { _, _ in
+                    if failWrite { throw CocoaError(.fileWriteNoPermission) }
+                })
+                fatalError("A failed write or readback must abort migration")
+            } catch {
+                TestSupport.expectEqual(try? Data(contentsOf: file), original)
             }
-
-            // Preserve files written before explicit saves started setting the marker.
-            try JSONEncoder().encode([account: "existing"]).write(to: url)
-            migrate()
-            TestSupport.expectEqual(reads, 2)
-        } catch {
-            TestSupport.expect(false, "Could not create or inspect synthetic migration files")
         }
     }
 }

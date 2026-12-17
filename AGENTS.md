@@ -9,13 +9,11 @@ that architecture unless the user explicitly approves a migration.
 - `Sources/App.swift` and `Sources/AppDelegate.swift`: app lifecycle.
 - `Sources/AppState.swift`: central pipeline orchestration and shared state.
 - `Sources/AudioRecorder.swift`: microphone capture and audio conversion.
-- `Sources/TranscriptionService.swift` and
-  `Sources/RealtimeTranscriptionService.swift`: transcription providers.
+- `Sources/TranscriptionService.swift`: OpenAI audio transcription.
 - `Sources/PostProcessingService.swift`: transcript cleanup and edit mode.
-- `Sources/AppContextService.swift`: foreground-app metadata and screenshots.
+- `Sources/SelectionService.swift`: local insertion target and Edit Mode selection.
 - `Sources/ShortcutCore/`: shortcut models, matching, and session behavior.
 - `Sources/PipelineHistoryStore.swift`: local pipeline history.
-- `Sources/UpdateManager.swift`: update and release behavior.
 - `Sources/SettingsView.swift`, `Sources/SetupView.swift`, and other SwiftUI
   files: user interface.
 - `Tests/`: dependency-free executable tests.

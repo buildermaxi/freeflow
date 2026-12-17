@@ -67,6 +67,34 @@ final class PipelineHistoryStore {
                 isStoreLoaded = Self.loadPersistentStoresSynchronously(container: container) == nil
             }
         }
+        if isStoreLoaded { removeLegacyContext() }
+    }
+
+    // Keep the original programmatic Core Data schema so opening an existing
+    // store never triggers destructive recovery. Clear obsolete data in place.
+    private func removeLegacyContext() {
+        container.viewContext.performAndWait {
+            let request = pipelineHistoryRequest()
+            request.predicate = NSPredicate(format: "contextScreenshotDataURL != nil OR contextSummary != '' OR contextScreenshotStatus != '' OR contextPrompt != nil OR capturedSelection != nil OR contextAppName != nil OR contextBundleIdentifier != nil OR contextWindowTitle != nil OR contextSystemPrompt != nil")
+            do {
+                for entry in try container.viewContext.fetch(request) {
+                    entry.contextSummary = ""
+                    entry.contextScreenshotStatus = ""
+                    entry.contextScreenshotDataURL = nil
+                    entry.contextAppName = nil
+                    entry.contextBundleIdentifier = nil
+                    entry.contextWindowTitle = nil
+                    entry.contextPrompt = nil
+                    entry.contextSystemPrompt = nil
+                    entry.capturedSelection = nil
+                    // Older assembled prompts can contain window information.
+                    entry.postProcessingPrompt = nil
+                }
+                try saveContext()
+            } catch {
+                container.viewContext.rollback()
+            }
+        }
     }
 
     func loadAllHistory() -> [PipelineHistoryItem] {
@@ -115,17 +143,12 @@ final class PipelineHistoryStore {
                 guard let entity = try container.viewContext.fetch(request).first else { return }
                 entity.intent = item.intent.rawValue
                 entity.selectedText = item.selectedText
-                entity.capturedSelection = item.capturedSelection
                 entity.rawTranscript = item.rawTranscript
                 entity.postProcessedTranscript = item.postProcessedTranscript
                 entity.postProcessingPrompt = item.postProcessingPrompt
                 entity.systemPrompt = item.systemPrompt
-                entity.contextSystemPrompt = item.contextSystemPrompt
                 entity.postProcessingStatus = item.postProcessingStatus
                 entity.debugStatus = item.debugStatus
-                entity.contextAppName = item.contextAppName
-                entity.contextBundleIdentifier = item.contextBundleIdentifier
-                entity.contextWindowTitle = item.contextWindowTitle
                 try saveContext()
                 updated = true
             } catch {
@@ -219,24 +242,17 @@ final class PipelineHistoryStore {
                 entity.id = item.id
                 entity.intent = item.intent.rawValue
                 entity.selectedText = item.selectedText
-                entity.capturedSelection = item.capturedSelection
                 entity.timestamp = item.timestamp
                 entity.rawTranscript = item.rawTranscript
                 entity.postProcessedTranscript = item.postProcessedTranscript
                 entity.postProcessingPrompt = item.postProcessingPrompt
                 entity.systemPrompt = item.systemPrompt
-                entity.contextSummary = item.contextSummary
-                entity.contextSystemPrompt = item.contextSystemPrompt
-                entity.contextPrompt = item.contextPrompt
-                entity.contextScreenshotDataURL = item.contextScreenshotDataURL
-                entity.contextScreenshotStatus = item.contextScreenshotStatus
+                entity.contextSummary = ""
+                entity.contextScreenshotStatus = ""
                 entity.postProcessingStatus = item.postProcessingStatus
                 entity.debugStatus = item.debugStatus
                 entity.customVocabulary = item.customVocabulary
                 entity.audioFileName = item.audioFileName
-                entity.contextAppName = item.contextAppName
-                entity.contextBundleIdentifier = item.contextBundleIdentifier
-                entity.contextWindowTitle = item.contextWindowTitle
                 try saveContext()
             } catch {
                 thrownError = error
@@ -296,25 +312,16 @@ final class PipelineHistoryStore {
         PipelineHistoryItem(
             intent: PipelineHistoryItemIntent(rawValue: entity.intent ?? "") ?? .dictation,
             selectedText: entity.selectedText,
-            capturedSelection: entity.capturedSelection,
             id: entity.id,
             timestamp: entity.timestamp ?? Date(),
             rawTranscript: entity.rawTranscript ?? "",
             postProcessedTranscript: entity.postProcessedTranscript ?? "",
             postProcessingPrompt: entity.postProcessingPrompt,
             systemPrompt: entity.systemPrompt,
-            contextSummary: entity.contextSummary ?? "",
-            contextSystemPrompt: entity.contextSystemPrompt,
-            contextPrompt: entity.contextPrompt,
-            contextScreenshotDataURL: entity.contextScreenshotDataURL,
-            contextScreenshotStatus: entity.contextScreenshotStatus ?? "available (image)",
             postProcessingStatus: entity.postProcessingStatus ?? "",
             debugStatus: entity.debugStatus ?? "",
             customVocabulary: entity.customVocabulary ?? "",
-            audioFileName: entity.audioFileName,
-            contextAppName: entity.contextAppName,
-            contextBundleIdentifier: entity.contextBundleIdentifier,
-            contextWindowTitle: entity.contextWindowTitle
+            audioFileName: entity.audioFileName
         )
     }
 

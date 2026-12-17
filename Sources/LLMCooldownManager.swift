@@ -6,11 +6,10 @@ import Foundation
 /// Two storage tiers:
 ///   - Minute-level limits (retry-after < 1 hour): stored in memory, cleared on app restart.
 ///   - Daily limits (retry-after >= 1 hour): persisted in UserDefaults so the cooldown
-///     survives app restarts and is visible in the Settings UI.
+///     survives app restarts.
 actor LLMCooldownManager {
 
     /// Shared instance used by all PostProcessingService instances across the app.
-    /// Rate limits apply at the Groq organization level, so one shared state is correct.
     static let shared = LLMCooldownManager()
 
     /// Cooldowns at or above this threshold are treated as daily limits and persisted.
@@ -80,8 +79,6 @@ actor LLMCooldownManager {
 
     // MARK: - UserDefaults (daily-limit persistence)
 
-    /// Shared key format so SettingsView can read expiry dates without going through the actor.
-    /// nonisolated allows this to be called synchronously from SwiftUI view code.
     nonisolated static func udKey(for model: String) -> String {
         "llm_cooldown_expiry_\(model)"
     }
@@ -111,40 +108,40 @@ actor LLMCooldownManager {
 
     // MARK: - Rate-limit header parsing
 
-    /// Reads from a Groq 429 response how long the model must cool down AND whether the limit is a
+    /// Reads from an OpenAI 429 response how long the model must cool down AND whether the limit is a
     /// daily one (so the caller persists it even when the remaining time is short).
     /// Priority: an exhausted daily request quota (`x-ratelimit-remaining-requests` <= 0, using the
     /// `x-ratelimit-reset-requests` RPD reset) → `retry-after` (delta-seconds) →
     /// `x-ratelimit-reset-tokens` (the per-minute / Tokens-Per-Minute reset) → a short re-probe
-    /// fallback. The RPD check runs FIRST because Groq usually also sends `retry-after`; honoring
+    /// fallback. The RPD check runs FIRST because a server may also send `retry-after`; honoring
     /// that first would hide a short, near-reset daily window and stop it from persisting.
     /// nonisolated static so the call site computes it without an actor hop.
     nonisolated static func rateLimitCooldown(from httpResponse: HTTPURLResponse) -> (seconds: TimeInterval, isDaily: Bool) {
         // Daily (RPD) quota spent: classify as daily and use its reset even when retry-after is also
-        // present, so a short near-reset daily window still persists and surfaces in Settings.
+        // present, so a short near-reset daily window still persists.
         let remainingRequests = httpResponse.value(forHTTPHeaderField: "x-ratelimit-remaining-requests")
             .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         if let remainingRequests, remainingRequests <= 0,
-           let dailyReset = httpResponse.value(forHTTPHeaderField: "x-ratelimit-reset-requests").flatMap(parseGroqDuration) {
+           let dailyReset = httpResponse.value(forHTTPHeaderField: "x-ratelimit-reset-requests").flatMap(parseRateLimitDuration) {
             return (dailyReset, true)
         }
-        // retry-after is the authoritative wait Groq sets specifically on a 429.
-        if let value = httpResponse.value(forHTTPHeaderField: "retry-after").flatMap(parseGroqDuration) {
+        // retry-after is the authoritative wait OpenAI sets specifically on a 429.
+        if let value = httpResponse.value(forHTTPHeaderField: "retry-after").flatMap(parseRateLimitDuration) {
             return (value, false)
         }
         // x-ratelimit-reset-tokens carries the per-minute (TPM) reset, e.g. "7.66s".
-        if let value = httpResponse.value(forHTTPHeaderField: "x-ratelimit-reset-tokens").flatMap(parseGroqDuration) {
+        if let value = httpResponse.value(forHTTPHeaderField: "x-ratelimit-reset-tokens").flatMap(parseRateLimitDuration) {
             return (value, false)
         }
         // No timing header present (rare): cool down briefly so the next call can re-probe.
         return (Self.defaultReprobeCooldownSeconds, false)
     }
 
-    /// Parses a Groq duration string into a TimeInterval. Accepts bare seconds ("2", "7.66"),
+    /// Parses an OpenAI duration string into a TimeInterval. Accepts bare seconds ("2", "7.66"),
     /// a single suffixed unit ("7.66s", "120ms"), and compound forms ("2m59.56s", "1h0m0s",
     /// "1h2m3.5s"). Returns nil for empty, unrecognized-unit, negative, or non-finite input —
     /// so a malformed header can never yield a negative/NaN/infinite cooldown.
-    private nonisolated static func parseGroqDuration(_ value: String) -> TimeInterval? {
+    private nonisolated static func parseRateLimitDuration(_ value: String) -> TimeInterval? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         // A bare number is plain seconds — covers the `retry-after` integer form ("2").

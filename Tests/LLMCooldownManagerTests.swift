@@ -74,14 +74,14 @@ enum LLMCooldownManagerTests {
 
     private static func testPersistenceKeyIsStable() {
         TestSupport.expectEqual(
-            LLMCooldownManager.udKey(for: "openai/gpt-oss-20b"),
-            "llm_cooldown_expiry_openai/gpt-oss-20b"
+            LLMCooldownManager.udKey(for: "gpt-5.4-mini"),
+            "llm_cooldown_expiry_gpt-5.4-mini"
         )
     }
 
     private static func cooldown(headers: [String: String]) -> (seconds: TimeInterval, isDaily: Bool) {
         guard let response = HTTPURLResponse(
-            url: URL(string: "https://api.groq.com/openai/v1/chat/completions")!,
+            url: URL(string: "https://api.openai.com/v1/chat/completions")!,
             statusCode: 429,
             httpVersion: nil,
             headerFields: headers
