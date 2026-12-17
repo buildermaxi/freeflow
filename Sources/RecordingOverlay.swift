@@ -203,15 +203,12 @@ final class RecordingOverlayManager {
 
     /// Maximum length of an in-pill error message. Anything longer is
     /// truncated with an ellipsis to keep the pill from stretching across
-    /// the menu bar; the full text remains available in `os_log` for
-    /// forensic review.
+    /// the menu bar.
     private static let maxToastMessageLength = 90
 
     /// Surface a transient error in the menu-bar pill. The pill resizes to
     /// fit the message (subject to the truncation cap), holds for a few
-    /// seconds, then dismisses. Intended for non-fatal user-facing errors
-    /// that previously only landed in `os_log` — rate limits, network
-    /// failures, permission gaps, etc.
+    /// seconds, then dismisses.
     func showError(_ message: String) {
         let truncated: String = {
             if message.count <= Self.maxToastMessageLength { return message }

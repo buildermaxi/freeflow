@@ -5,8 +5,6 @@ import AVFoundation
 import ServiceManagement
 import ApplicationServices
 import Carbon
-import os.log
-private let recordingLog = OSLog(subsystem: "com.zachlatta.freeflow", category: "Recording")
 
 struct VoiceMacro: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
@@ -635,7 +633,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         do {
             removedAudioFileNames = try pipelineHistoryStore.trim(to: maxPipelineHistoryCount)
         } catch {
-            print("Failed to trim pipeline history during init: \(error)")
+            print("Failed to trim local history.")
         }
         for audioFileName in removedAudioFileNames {
             Self.deleteAudioFile(audioFileName)
@@ -913,15 +911,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             try FileManager.default.copyItem(at: tempURL, to: destURL)
             return SavedAudioFile(fileName: fileName, fileURL: destURL)
         } catch {
-            os_log(
-                .error,
-                log: recordingLog,
-                "failed to persist audio file %{public}@ from %{public}@ to %{public}@ : %{public}@",
-                fileName,
-                tempURL.path,
-                destURL.path,
-                error.localizedDescription
-            )
             return nil
         }
     }
@@ -1483,7 +1472,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             hotkeyMonitoringErrorMessage = nil
         } catch {
             hotkeyMonitoringErrorMessage = error.localizedDescription
-            os_log(.error, log: recordingLog, "Hotkey monitoring failed to start: %{public}@", error.localizedDescription)
         }
     }
 
@@ -1510,7 +1498,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         switch action {
         case .start(let mode):
-            os_log(.info, log: recordingLog, "Shortcut start fired for mode %{public}@", mode.rawValue)
             scheduleShortcutStart(mode: mode)
         case .stop:
             cancelPendingShortcutStart()
@@ -1576,7 +1563,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     func toggleRecording() {
-        os_log(.info, log: recordingLog, "toggleRecording() called, isRecording=%{public}d", isRecording)
         cancelPendingShortcutStart()
         if isRecording {
             stopAndTranscribe()
@@ -1781,8 +1767,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         triggerMode: RecordingTriggerMode,
         cleanupOrigin: ShortcutCleanupSessionOrigin
     ) {
-        let t0 = CFAbsoluteTimeGetCurrent()
-        os_log(.info, log: recordingLog, "startRecording() entered")
         guard !isRecording && !isTranscribing else { return }
         shortcutCleanupSession.reset()
         let scheduledSelectionSnapshot = pendingSelectionSnapshot
@@ -1795,25 +1779,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
             selectionSnapshot: selectionSnapshot,
             manualCommandRequested: scheduledSelectionSnapshot == nil
                 ? hotkeyManager.currentPressedModifiers.contains(commandModeManualModifier.shortcutModifier)
-                : scheduledManualCommandInvocation,
-            startedAt: t0
+                : scheduledManualCommandInvocation
         ) else { return }
         guard ensureMicrophoneAccess(
             selectionSnapshot: selectionSnapshot,
             cleanupOrigin: cleanupOrigin
         ) else { return }
-        os_log(.info, log: recordingLog, "mic access check passed: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
         applyAudioInterruptionIfNeeded()
         beginRecording(triggerMode: triggerMode, cleanupOrigin: cleanupOrigin)
-        os_log(.info, log: recordingLog, "startRecording() finished: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
     }
 
     /// Latches the supplied snapshot into the recording so later preference changes cannot redirect it.
     private func prepareRecordingStart(
         triggerMode: RecordingTriggerMode,
         selectionSnapshot: AppSelectionSnapshot? = nil,
-        manualCommandRequested: Bool? = nil,
-        startedAt: CFAbsoluteTime? = nil
+        manualCommandRequested: Bool? = nil
     ) -> Bool {
         textInsertionTargetID = nil
         activeRecordingTriggerMode = triggerMode
@@ -1829,9 +1809,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             shortcutSessionController.reset()
             showAccessibilityAlert()
             return false
-        }
-        if let startedAt {
-            os_log(.info, log: recordingLog, "accessibility check passed: %.3fms", (CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
         }
 
         let selectionSnapshot = selectionSnapshot ?? selectionService.collectSelectionSnapshot(readSelection: isCommandModeEnabled, captureInsertionTarget: originalFieldInsertionEnabled)
@@ -1994,7 +1971,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         triggerMode: RecordingTriggerMode,
         cleanupOrigin: ShortcutCleanupSessionOrigin
     ) {
-        os_log(.info, log: recordingLog, "beginRecording() entered")
         shortcutCleanupSession.start(
             origin: cleanupOrigin,
             globalPreserveExactWording: preserveExactWording,
@@ -2022,7 +1998,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         initTimer.setEventHandler { [weak self] in
             guard let self, !overlayShown else { return }
             overlayShown = true
-            os_log(.info, log: recordingLog, "engine slow — showing initializing overlay")
             self.clearPendingOverlayDismissToken()
             self.overlayManager.showInitializing(
                 mode: self.activeRecordingTriggerMode ?? triggerMode,
@@ -2038,7 +2013,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             // Do not enqueue again: cancellation could invalidate it between main-queue blocks.
             guard let self, self.isRecording, self.activeRecordingTriggerMode != nil else { return }
             self.cancelRecordingInitializationTimer()
-            os_log(.info, log: recordingLog, "first real audio — transitioning to waveform")
             self.statusText = "Recording..."
             self.clearPendingOverlayDismissToken()
             if overlayShown {
@@ -2070,10 +2044,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Start engine on background thread so UI isn't blocked
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let t0 = CFAbsoluteTimeGetCurrent()
             do {
                 try self.audioRecorder.startRecording(deviceUID: deviceUID, timingGeneration: timingGeneration)
-                os_log(.info, log: recordingLog, "audioRecorder.startRecording() done: %.3fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000)
                 DispatchQueue.main.async { [self] in
                     guard self.isRecording, self.activeRecordingTriggerMode != nil else { return }
                     self.audioLevelCancellable = self.audioRecorder.$audioLevel
@@ -2306,13 +2278,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 )
                 return (result.transcript, .commandModeSucceeded(invocation: invocation), result.prompt)
             } catch {
-                os_log(.error, log: recordingLog, "Edit mode failed: %{public}@", error.localizedDescription)
                 return (selectedText, .commandModeFailedFallback(invocation: invocation), "")
             }
         }
 
         if let macro = findMatchingMacro(for: trimmedRawTranscript) {
-            os_log(.info, log: recordingLog, "Voice macro triggered: %{public}@", macro.command)
             return (macro.payload, .voiceMacro(command: macro.command), "")
         }
 
@@ -2339,9 +2309,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 )
                 return (result.transcript, .preservedExactWordingTranslated, result.prompt)
             } catch {
-                os_log(.error, log: recordingLog,
-                       "Verbatim translation failed: %{public}@",
-                       error.localizedDescription)
                 return (trimmedRawTranscript, .preservedExactWordingTranslationFailedFallback, "")
             }
         }
@@ -2356,7 +2323,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             )
             return (result.transcript, .cleanup(result.cleanupOutcome), result.prompt)
         } catch {
-            os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
             return (trimmedRawTranscript, .cleanup(.rawFallback), "")
         }
     }
